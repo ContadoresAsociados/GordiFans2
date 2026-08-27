@@ -24,11 +24,21 @@ let adminInitialized = false;
 const fs = require('fs');
 const serviceAccountPath = path.resolve(__dirname, 'service-account.json');
 
-if (fs.existsSync(serviceAccountPath)) {
+let firebaseCredential = null;
+if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
   try {
-    const svc = require(serviceAccountPath);
+    firebaseCredential = cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON));
+  } catch (err) {
+    console.error('❌ FIREBASE_SERVICE_ACCOUNT_JSON inválido:', err);
+  }
+} else if (fs.existsSync(serviceAccountPath)) {
+  firebaseCredential = cert(require(serviceAccountPath));
+}
+
+if (firebaseCredential) {
+  try {
     initAdmin({
-      credential: cert(svc),
+      credential: firebaseCredential,
       storageBucket: process.env.FIREBASE_STORAGE_BUCKET,
     });
     adminInitialized = true;
