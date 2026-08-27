@@ -85,7 +85,10 @@ fastify.get('/posts', async (request, reply) => {
   try {
     const db   = getFirestore();
     const snap = await db.collection('posts').orderBy('creadoEn', 'desc').limit(50).get();
-    return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    return snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .filter(post => post.estado !== 'pendiente_aprobacion')
+      .map(post => post.tipo === 'pagina' ? { ...post, imagen: null } : post);
   } catch (err) {
     request.log.error(err);
     return reply.code(500).send({ error: 'failed to fetch posts' });
