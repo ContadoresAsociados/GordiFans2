@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   View, Text, ScrollView, TouchableOpacity, StyleSheet,
   SafeAreaView, StatusBar, TextInput, Alert, Image,
@@ -6,7 +6,6 @@ import {
   Platform, TouchableWithoutFeedback, Share, Linking,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
-import { Video } from "expo-av";
 import { initializeApp } from "firebase/app";
 import {
   getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword,
@@ -15,14 +14,13 @@ import {
 import {
   getFirestore, doc, setDoc, getDoc, updateDoc,
   collection, addDoc, getDocs, orderBy, query, where, serverTimestamp,
-  increment, arrayUnion, arrayRemove,
 } from "firebase/firestore";
-import { getStorage, ref, uploadBytes, getDownloadURL } from "firebase/storage";
+import {
+  getStorage, ref, uploadBytes, getDownloadURL,
+} from "firebase/storage";
 import * as ImagePicker from "expo-image-picker";
-import { splitCoins, buildSearchQuery, normalizeText } from "./utils/socialLogic";
-import { onAuthStateChanged } from "firebase/auth";
-
-const LOGO = require('./assets/logo.jpeg');
+const { getCreatorReviewSummary, getModerationQueue, getVisiblePostsForUser, getPostsByReviewState, canAccessPremiumContent } = require("./utils/postReviewStatus");
+const { normalizePlanTier } = require("./utils/customerIdentity");
 
 // ── FIREBASE ─────────────────────────────────────────────
 const firebaseConfig = {
@@ -30,62 +28,83 @@ const firebaseConfig = {
   authDomain: "gordifans-63fe2.firebaseapp.com",
   projectId: "gordifans-63fe2",
   storageBucket: "gordifans-63fe2.firebasestorage.app",
-  messagingSenderId: "930608412080",
+  messagingSenderId: "930608412078",
   appId: "1:930608412078:web:06107eb0e67401d833443f",
 };
-const app  = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-const db   = getFirestore(app);
+const app     = initializeApp(firebaseConfig);
+const auth    = getAuth(app);
+const db      = getFirestore(app);
 const storage = getStorage(app);
 
 const SCREEN_W = Dimensions.get("window").width;
-
-const NOTIFICATIONS = [
-  { id: "n1", title: "¡Bienvenida a GordiFans!", body: "Tu cuenta está lista para publicar contenido.", time: "Ahora", read: false },
-  { id: "n2", title: "Nuevo regalo recibido", body: "Recibiste 100 coins por una publicación reciente.", time: "Hace 1 h", read: false },
-  { id: "n3", title: "Tu post con marca fue aprobado", body: "El contenido patrocinado ya está visible en el feed.", time: "Ayer", read: false },
-];
-
-// ── REACCIONES ────────────────────────────────────────────
-const REACTIONS = ["❤️", "🔥", "😍", "💪", "👏", "🪙", "✨", "😎"];
+const LOGO     = require("./assets/logo.jpeg");
+const API_BASE = Platform.OS === "android" ? "http://10.0.2.2:4000" : "http://localhost:4000";
+const DEFAULT_GUEST_CUSTOMER_EMAIL = "guest@demo.local";
+const getCustomerIdentifier = (activeUser = null) =>
+  activeUser?.email || activeUser?.uid || DEFAULT_GUEST_CUSTOMER_EMAIL;
 
 // ── CONSTANTES ────────────────────────────────────────────
+const REACTIONS  = ["❤️", "🔥", "😍", "💪", "👏", "🪙"];
 const CATEGORIAS = [
   "Lifestyle", "Moda Curvy", "Moda Plus Size", "Fitness", "Baile",
   "Arte", "Belleza", "Cocina", "Viajes", "Motivación",
   "Humor", "Maternidad", "Emprendimiento", "Música", "Otro",
 ];
-
 const SECTORES = [
-  { id: "moda",       label: "Moda",        emoji: "👗" },
-  { id: "belleza",    label: "Belleza",      emoji: "💄" },
-  { id: "alimentos",  label: "Alimentos",    emoji: "🍽️" },
-  { id: "hogar",      label: "Hogar",        emoji: "🏠" },
-  { id: "salud",      label: "Salud",        emoji: "💪" },
-  { id: "tecnologia", label: "Tecnología",   emoji: "📱" },
-  { id: "otro",       label: "Otro",         emoji: "🏷️" },
+  { id: "moda",       label: "Moda",       emoji: "👗" },
+  { id: "belleza",    label: "Belleza",     emoji: "💄" },
+  { id: "alimentos",  label: "Alimentos",   emoji: "🍽️" },
+  { id: "hogar",      label: "Hogar",       emoji: "🏠" },
+  { id: "salud",      label: "Salud",       emoji: "💪" },
+  { id: "tecnologia", label: "Tecnología",  emoji: "📱" },
+  { id: "otro",       label: "Otro",        emoji: "🏷️" },
 ];
-
 const MARCAS_EJEMPLO = [
-  { id: "electrolit", nombre: "Electrolit",     sector: "Salud",     emoji: "💧" },
-  { id: "garnier",    nombre: "Garnier Fructis", sector: "Belleza",   emoji: "💚" },
-  { id: "suavitel",   nombre: "Suavitel",        sector: "Hogar",     emoji: "🌸" },
-  { id: "liverpool",  nombre: "Liverpool",       sector: "Moda",      emoji: "🛍️" },
-  { id: "cyp",        nombre: "C&P Bodega",      sector: "Alimentos", emoji: "🏷️" },
+  { id: "electrolit", nombre: "Electrolit",      sector: "Salud",     emoji: "💧" },
+  { id: "garnier",    nombre: "Garnier Fructis",  sector: "Belleza",   emoji: "💚" },
+  { id: "suavitel",   nombre: "Suavitel",         sector: "Hogar",     emoji: "🌸" },
+  { id: "liverpool",  nombre: "Liverpool",        sector: "Moda",      emoji: "🛍️" },
+  { id: "cyp",        nombre: "C&P Bodega",       sector: "Alimentos", emoji: "🏷️" },
 ];
+const normalizePostStatus = (value = "") => {
+  const raw = String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[_\-\s]+/g, "_")
+    .replace(/^_+|_+$/g, "");
 
+  const aliases = {
+    published: ["publicado", "published", "approved", "aprobado"],
+    pending: ["pendiente_aprobacion", "pending_review", "pending", "pendiente"],
+    rejected: ["rechazada", "rejected", "denegada"],
+    draft: ["draft", "borrador"],
+  };
+
+  for (const [canonical, values] of Object.entries(aliases)) {
+    if (values.includes(raw)) return canonical;
+  }
+
+  return raw || "published";
+};
+const getPostStatusKey = (post = {}) => normalizePostStatus(post?.estado ?? post?.status ?? "published");
+const getReviewLabel = (post = {}) => {
+  const key = getPostStatusKey(post);
+  if (key === "pending") return "En revisión";
+  if (key === "rejected") return "Rechazada";
+  return "Publicado";
+};
 const TIERS = [
   { id: "fan", label: "Fan",  precio: "$99/mes",    desc: "Todos tus suscriptores" },
   { id: "vip", label: "VIP",  precio: "$249/mes",   desc: "Solo suscriptores VIP"  },
   { id: "ppv", label: "PPV",  precio: "Tú decides", desc: "Venta individual"       },
 ];
-
 const SAMPLE_FEED = [
   { id: "s1", userName: "karlacurvy",  userHandle: "@karlacurvy",  userEmoji: "🌹", userFoto: "", imagen: "", color: "#3D0A20", fgEmoji: "👗",  tag: "Moda",    caption: "Outfit del día. Talla 3X y me queda divino 🔥",  likes: 24100, comments: 843, tipo: "publico", userId: "sample", hasLink: true  },
   { id: "s2", userName: "gordafit.mx", userHandle: "@gordafit.mx", userEmoji: "🔥", userFoto: "", imagen: "", color: "#0A1A3D", fgEmoji: "🏃‍♀️", tag: "Fitness", caption: "Rutina sin equipo. Parte 3 💪",                    likes: 11400, comments: 521, tipo: "publico", userId: "sample", hasLink: false },
   { id: "s3", userName: "chefcurvy",   userHandle: "@chefcurvy",   userEmoji: "🌸", userFoto: "", imagen: "", color: "#0A2E1A", fgEmoji: "🍽️", tag: "Cocina",  caption: "Enchiladas verdes en 15 min 🌿",                  likes: 8700,  comments: 312, tipo: "pagina",  userId: "sample", hasLink: false },
 ];
-
 const EXPLORE = [
   { emoji: "💋", name: "Daniela XL",   subs: "12.4K", tag: "Moda"      },
   { emoji: "🌸", name: "Carmen Curvy",  subs: "8.1K",  tag: "Lifestyle" },
@@ -96,9 +115,7 @@ const EXPLORE = [
 ];
 
 // ══════════════════════════════════════════════════════════
-//  PASSWORD INPUT — fuera de App para evitar re-mount en cada render
-//  (Si está DENTRO de App, React lo trata como componente nuevo en
-//   cada re-render y desmonta el TextInput, quitando el foco/teclado)
+//  PASSWORD INPUT — FUERA de App para evitar re-mount
 // ══════════════════════════════════════════════════════════
 const PasswordInput = ({ value, onChange, placeholder = "Contraseña", show, onToggle }) => (
   <View style={pw.wrap}>
@@ -117,7 +134,6 @@ const PasswordInput = ({ value, onChange, placeholder = "Contraseña", show, onT
     </TouchableOpacity>
   </View>
 );
-
 const pw = StyleSheet.create({
   wrap:  { backgroundColor: "#1A1A1A", borderWidth: 1, borderColor: "#2A2A2A", borderRadius: 14, flexDirection: "row", alignItems: "center", marginBottom: 14 },
   inner: { flex: 1, padding: 14, color: "#F5F0EB", fontSize: 15 },
@@ -126,17 +142,15 @@ const pw = StyleSheet.create({
 
 // ── VALIDACIONES ──────────────────────────────────────────
 const validarPassword = (pass) => {
-  if (pass.length < 8)             return "Debe tener al menos 8 caracteres";
-  if (!/[A-Z]/.test(pass))         return "Debe incluir al menos una MAYÚSCULA";
-  if (!/[a-z]/.test(pass))         return "Debe incluir al menos una minúscula";
+  if (pass.length < 8)           return "Debe tener al menos 8 caracteres";
+  if (!/[A-Z]/.test(pass))       return "Debe incluir al menos una MAYÚSCULA";
+  if (!/[a-z]/.test(pass))       return "Debe incluir al menos una minúscula";
   if (!/[!@#$%^&*(),.?_\-+={}\[\]|<>]/.test(pass))
-                                    return "Debe incluir al menos un carácter especial";
+                                  return "Debe incluir al menos un carácter especial";
   return null;
 };
-
 const validarRFCMoral = (rfc) =>
   /^[A-ZÑ&]{3}[0-9]{6}[A-Z0-9]{3}$/.test(rfc.toUpperCase().trim());
-
 const validarURL = (url) =>
   /^(https?:\/\/)?(www\.)?[-a-zA-Z0-9@:%._+~#=]{1,256}\.[a-zA-Z0-9()]{2,6}/.test(url);
 
@@ -147,76 +161,20 @@ export default function App() {
   const [screen,       setScreen]       = useState("splash");
   const [authMode,     setAuthMode]     = useState("login");
   const [loading,      setLoading]      = useState(false);
+  const [uploadProgress, setUploadProgress] = useState("");
   const [user,         setUser]         = useState(null);
   const [perfil,       setPerfil]       = useState(null);
   const [activeNav,    setActiveNav]    = useState("home");
   const [feedTab,      setFeedTab]      = useState("paraTi");
   const [feedHeight,   setFeedHeight]   = useState(0);
   const [posts,        setPosts]        = useState([]);
-  const [userPosts,    setUserPosts]    = useState([]);
   const [marcasVerif,  setMarcasVerif]  = useState([]);
-  const [followedIds,  setFollowedIds]  = useState([]);
-  const [searchText,   setSearchText]   = useState("");
-  const [searchResults, setSearchResults] = useState([]);
-  const [commentsByPost, setCommentsByPost] = useState({});
-  const [activeCommentPostId, setActiveCommentPostId] = useState(null);
-  const [commentDraft, setCommentDraft] = useState("");
-  const [wallet, setWallet] = useState(0);
-  const [profileTab, setProfileTab] = useState("posts");
-  const [showExclusivePlans, setShowExclusivePlans] = useState(false);
-  const [exclusivePlansCreator, setExclusivePlansCreator] = useState("");
-  const [exclusivePlansCreatorId, setExclusivePlansCreatorId] = useState(null);
-  const [subscribedCreators, setSubscribedCreators] = useState([]);
-  const [publicProfile, setPublicProfile] = useState(null);
-  const [publicProfilePosts, setPublicProfilePosts] = useState([]);
-  const [publicProfileTab, setPublicProfileTab] = useState("posts");
-  const [selectedPost, setSelectedPost] = useState(null);
-  const [profileFollowers, setProfileFollowers] = useState([]);
-  const [profileFollowing, setProfileFollowing] = useState([]);
-  const [notifications, setNotifications] = useState(NOTIFICATIONS);
-
-  const [nuevoPostMediaType, setNuevoPostMediaType] = useState("image");
-  const [nuevoPostMediaUri, setNuevoPostMediaUri] = useState(null);
-
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (authUser) => {
-      if (authUser) {
-        setUser(authUser);
-        try {
-          await cargarPosts(authUser.uid);
-          await cargarMarcas();
-          setScreen("home");
-        } catch (e) {
-          console.log("Error cargando datos de sesión:", e);
-        }
-      } else {
-        setUser(null);
-        setPerfil(null);
-        setPosts([]);
-        setUserPosts([]);
-        setMarcasVerif([]);
-        setFollowedIds([]);
-        setSearchResults([]);
-        setActiveCommentPostId(null);
-        setCommentDraft("");
-        setWallet(0);
-        setScreen("splash");
-      }
-    });
-    return unsubscribe;
-  }, []);
-
-  useEffect(() => {
-    if (user?.uid) {
-      cargarPerfilCompleto(user.uid);
-    }
-  }, [user?.uid]);
-
-  useEffect(() => {
-    if (activeCommentPostId) {
-      cargarComentarios(activeCommentPostId);
-    }
-  }, [activeCommentPostId]);
+  const [entitlements, setEntitlements] = useState({});
+  const [reviewFilter, setReviewFilter] = useState("all");
+  const creatorReviewSummary = getCreatorReviewSummary(posts, user?.uid);
+  const moderationQueue = getModerationQueue(posts, user?.uid);
+  const creatorPosts = Array.isArray(posts) ? posts.filter(post => post.userId === user?.uid || post.uid === user?.uid) : [];
+  const filteredCreatorPosts = getPostsByReviewState(creatorPosts, user?.uid, reviewFilter);
 
   // ── Auth ──────────────────────────────────────────────
   const [userType,     setUserType]     = useState("");
@@ -226,12 +184,12 @@ export default function App() {
   const [nombre,       setNombre]       = useState("");
 
   // ── Registro Marca ────────────────────────────────────
-  const [marcaNombre,     setMarcaNombre]     = useState("");
-  const [marcaContacto,   setMarcaContacto]   = useState("");
-  const [marcaRFC,        setMarcaRFC]        = useState("");
-  const [marcaSector,     setMarcaSector]     = useState("");
-  const [marcaSectorOtro, setMarcaSectorOtro] = useState("");
-  const [marcaWeb,        setMarcaWeb]        = useState("");
+  const [marcaNombre,      setMarcaNombre]      = useState("");
+  const [marcaContacto,    setMarcaContacto]    = useState("");
+  const [marcaRFC,         setMarcaRFC]         = useState("");
+  const [marcaSector,      setMarcaSector]      = useState("");
+  const [marcaSectorOtro,  setMarcaSectorOtro]  = useState("");
+  const [marcaWeb,         setMarcaWeb]         = useState("");
 
   // ── Edición perfil ────────────────────────────────────
   const [editando,      setEditando]      = useState(false);
@@ -243,31 +201,82 @@ export default function App() {
   // ── Recuperar contraseña ──────────────────────────────
   const [showRecuperar,  setShowRecuperar]  = useState(false);
   const [emailRecuperar, setEmailRecuperar] = useState("");
-  const [showPassRecup,  setShowPassRecup]  = useState(false);
 
   // ── Nuevo post ────────────────────────────────────────
   const [showNuevoPost,    setShowNuevoPost]    = useState(false);
   const [nuevoPostStep,    setNuevoPostStep]    = useState(1);
   const [nuevoPostCaption, setNuevoPostCaption] = useState("");
+  const [nuevoPostImagen,  setNuevoPostImagen]  = useState(null);
+  const [nuevoPostEsVideo, setNuevoPostEsVideo] = useState(false);
   const [nuevoPostTag,     setNuevoPostTag]     = useState("Lifestyle");
   const [nuevoPostTipo,    setNuevoPostTipo]    = useState("publico");
   const [nuevoPostMarca,   setNuevoPostMarca]   = useState("");
   const [nuevoPostTier,    setNuevoPostTier]    = useState("fan");
 
   // ── Reacciones ────────────────────────────────────────
-  const [reactionPickerId, setReactionPickerId] = useState(null); // postId activo
-  const [userReactions,    setUserReactions]    = useState({});   // { postId: emoji }
+  const [reactionPickerId, setReactionPickerId] = useState(null);
+  const [userReactions,    setUserReactions]    = useState({});
+
+  // ── Helper: subir archivo a Storage ──────────────────
+  // Convierte URI local → blob → sube a Storage → devuelve URL pública
+  const uploadToStorage = async (uri, path) => {
+    const response = await fetch(uri);
+    const blob     = await response.blob();
+    const storageRef = ref(storage, path);
+    await uploadBytes(storageRef, blob);
+    const url = await getDownloadURL(storageRef);
+    return url;
+  };
 
   // ── Cargar datos ──────────────────────────────────────
-  const cargarPosts = async (uid = user?.uid) => {
+  const cargarPosts = async (activeUser = user) => {
+    const customerContext = activeUser || { email: DEFAULT_GUEST_CUSTOMER_EMAIL };
+
+    const mergePosts = (publicPosts = [], creatorPosts = []) => {
+      const merged = [...publicPosts, ...creatorPosts];
+      const unique = new Map();
+      for (const post of merged) {
+        const key = post?.id || `${post?.userId || "unknown"}-${post?.creadoEn || Date.now()}-${post?.caption || ""}`;
+        if (!unique.has(key)) unique.set(key, { ...post, liked: !!post?.liked });
+      }
+      return getVisiblePostsForUser(Array.from(unique.values()), activeUser?.uid || user?.uid || null);
+    };
+
+    const cargarPostsDelUsuario = async () => {
+      if (!activeUser?.uid) return [];
+      try {
+        const q = query(collection(db, "posts"), where("userId", "==", activeUser.uid));
+        const snap = await getDocs(q);
+        return snap.docs.map(d => ({ id: d.id, ...d.data(), liked: false }));
+      } catch (e) {
+        console.log("Error cargando posts del usuario:", e);
+        return [];
+      }
+    };
+
+    try {
+      const response = await fetch(`${API_BASE}/posts`, { method: "GET" });
+      if (response.ok) {
+        const data = await response.json();
+        if (Array.isArray(data)) {
+          const publicPosts = data.map(post => ({ ...post, liked: false }));
+          const creatorPosts = await cargarPostsDelUsuario();
+          const merged = mergePosts(publicPosts, creatorPosts);
+          setPosts(merged);
+          await syncUserEntitlements(merged, customerContext);
+          return;
+        }
+      }
+    } catch (e) {
+      console.log("Backend de posts no disponible:", e);
+    }
+
     try {
       const q    = query(collection(db, "posts"), orderBy("creadoEn", "desc"));
       const snap = await getDocs(q);
-      setPosts(snap.docs.map(d => {
-        const data = d.data();
-        const likedBy = Array.isArray(data.likedBy) ? data.likedBy : [];
-        return { id: d.id, ...data, liked: !!uid && likedBy.includes(uid) };
-      }));
+      const mapped = snap.docs.map(d => ({ id: d.id, ...d.data(), liked: false }));
+      setPosts(mapped);
+      await syncUserEntitlements(mapped, customerContext);
     } catch (e) { console.log("Error posts:", e); }
   };
 
@@ -280,217 +289,136 @@ export default function App() {
     } catch { setMarcasVerif(MARCAS_EJEMPLO); }
   };
 
-  const cargarListasSeguimiento = async (uid = user?.uid) => {
-    if (!uid) {
-      setProfileFollowers([]);
-      setProfileFollowing([]);
+  const syncUserProfileFromBackend = async (firebaseUser) => {
+    if (!firebaseUser) return null;
+    try {
+      const token = await firebaseUser.getIdToken();
+      const response = await fetch(`${API_BASE}/me`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) return null;
+      return await response.json();
+    } catch (error) {
+      console.log("No se pudo sincronizar perfil con backend:", error);
+      return null;
+    }
+  };
+
+  const registerUserInBackend = async (firebaseUser, payload) => {
+    if (!firebaseUser) return null;
+    try {
+      const token = await firebaseUser.getIdToken();
+      const response = await fetch(`${API_BASE}/auth/register`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        console.log("Registro en backend no disponible:", err.error || response.statusText);
+        return null;
+      }
+      return await response.json();
+    } catch (error) {
+      console.log("Backend no disponible para registro:", error.message);
+      return null;
+    }
+  };
+
+  const checkEntitlementForPost = async (postId, activeUser = user) => {
+    if (!postId) return false;
+    const customer = getCustomerIdentifier(activeUser);
+    try {
+      const response = await fetch(
+        `${API_BASE}/entitlement/check?customer=${encodeURIComponent(customer)}&postId=${encodeURIComponent(postId)}`,
+        { method: "GET" }
+      );
+      if (!response.ok) {
+        setEntitlements(prev => ({ ...prev, [postId]: false }));
+        return false;
+      }
+      const data = await response.json();
+      const ok = !!data?.ok;
+      setEntitlements(prev => ({ ...prev, [postId]: ok }));
+      return ok;
+    } catch (error) {
+      console.log("Error comprobando entitlement:", error);
+      setEntitlements(prev => ({ ...prev, [postId]: false }));
+      return false;
+    }
+  };
+
+  const syncUserEntitlements = async (list = posts, activeUser = user) => {
+    if (!Array.isArray(list)) {
+      setEntitlements({});
       return;
     }
-    try {
-      const snap = await getDoc(doc(db, "usuarios", String(uid)));
-      const data = snap.data() || {};
-      const followingIds = Array.isArray(data.siguiendoIds) ? data.siguiendoIds : [];
-      const followersSnap = await getDocs(query(collection(db, "usuarios"), where("siguiendoIds", "array-contains", String(uid))));
-      const followers = followersSnap.docs.map(d => ({ uid: d.id, ...d.data() }));
-      const following = [];
-      for (const id of followingIds.slice(0, 50)) {
-        const userSnap = await getDoc(doc(db, "usuarios", String(id)));
-        if (userSnap.exists()) following.push({ uid: userSnap.id, ...userSnap.data() });
-      }
-      setProfileFollowers(followers);
-      setProfileFollowing(following);
-    } catch (e) {
-      console.log("Error listas seguimiento:", e);
-      setProfileFollowers([]);
-      setProfileFollowing([]);
+    const premiumPosts = list.filter(post => post.tipo === "pagina");
+    if (premiumPosts.length === 0) return;
+
+    const results = {};
+    const customerContext = activeUser || { email: DEFAULT_GUEST_CUSTOMER_EMAIL };
+    for (const post of premiumPosts) {
+      results[post.id] = await checkEntitlementForPost(post.id, customerContext);
     }
+    setEntitlements(prev => ({ ...prev, ...results }));
   };
 
-  const cargarPerfilCompleto = async (uid = user?.uid) => {
-    if (!uid) return;
+  const createCheckoutSessionForPost = async (post, selectedPlan = "fan") => {
+    const customer = getCustomerIdentifier(user);
+    const plan = normalizePlanTier(selectedPlan || "fan");
+    const amount = plan === "vip" ? 249 : 99;
+
     try {
-      const snap = await getDoc(doc(db, "usuarios", uid));
-      const data = snap.data();
-      if (data) {
-        setPerfil(data);
-        setWallet(Number(data.coins || 0));
-        setFollowedIds(Array.isArray(data.siguiendoIds) ? data.siguiendoIds : []);
-        setSubscribedCreators(Array.isArray(data.suscritoIds) ? data.suscritoIds : []);
-      }
-    } catch (e) {
-      console.log("Error perfil completo:", e);
-    }
-    try {
-      // Sin orderBy aquí: evita depender de un índice compuesto de Firestore
-      // (userId + creadoEn) que puede no existir y tumbaba posts/seguidores/seguidos a la vez.
-      const postsSnap = await getDocs(query(collection(db, "posts"), where("userId", "==", uid)));
-      const misPosts = postsSnap.docs.map(d => {
-        const data = d.data();
-        const likedBy = Array.isArray(data.likedBy) ? data.likedBy : [];
-        return { id: d.id, ...data, liked: !!user?.uid && likedBy.includes(user.uid) };
+      setLoading(true);
+      const response = await fetch(`${API_BASE}/create-checkout-session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          postId: post.id,
+          amount,
+          currency: "mxn",
+          customerEmail: customer,
+          plan,
+          tier: plan,
+        }),
       });
-      misPosts.sort((a, b) => new Date(b.creadoEn).getTime() - new Date(a.creadoEn).getTime());
-      setUserPosts(misPosts);
-    } catch (e) {
-      console.log("Error posts de perfil:", e);
-      setUserPosts([]);
-    }
-    await cargarListasSeguimiento(uid);
-  };
 
-  const cargarPerfilPublico = async (uid) => {
-    if (!uid) {
-      console.log("cargarPerfilPublico: uid inválido", uid);
-      Alert.alert("Perfil no encontrado", "No se pudo identificar al usuario.");
-      return;
-    }
-    try {
-      console.log("cargarPerfilPublico uid", uid);
-      const snap = await getDoc(doc(db, "usuarios", String(uid)));
-      const data = snap.data();
-      if (!data) {
-        Alert.alert("Perfil no encontrado", "No fue posible cargar ese perfil.");
-        return;
+      if (!response.ok) {
+        throw new Error("checkout session failed");
       }
-      setPublicProfile({ uid: String(uid), ...data });
-      setPublicProfileTab("posts");
-      const postsSnap = await getDocs(query(collection(db, "posts"), where("userId", "==", String(uid))));
-      const posts = postsSnap.docs.map(d => {
-        const data = d.data();
-        const likedBy = Array.isArray(data.likedBy) ? data.likedBy : [];
-        return { id: d.id, ...data, liked: !!user?.uid && likedBy.includes(user.uid) };
-      });
-      posts.sort((a, b) => new Date(b.creadoEn).getTime() - new Date(a.creadoEn).getTime());
-      setPublicProfilePosts(posts);
-      setActiveNav("publicProfile");
-    } catch (e) {
-      console.log("Error cargar perfil público:", e);
-      Alert.alert("Error", "No se pudo cargar el perfil público.");
-    }
-  };
 
-  const buscarCreadoras = async (value = "") => {
-    setSearchText(value);
-    const term = buildSearchQuery(value);
-    if (!term) { setSearchResults([]); return; }
-    try {
-      const snap = await getDocs(collection(db, "usuarios"));
-      const results = snap.docs
-        .map(d => ({ uid: d.id, ...d.data() }))
-        .filter(item => item.uid !== user?.uid && item.nombre)
-        .filter(item => {
-          const hayNombre = normalizeText(item.nombre).includes(term);
-          const hayBio = normalizeText(item.bio || "").includes(term);
-          return hayNombre || hayBio;
-        })
-        .map(item => ({ ...item, isFollowing: followedIds.includes(item.uid) }));
-      setSearchResults(results);
-    } catch (e) {
-      console.log("Error búsqueda:", e);
-    }
-  };
-
-  const cargarComentarios = async (postId) => {
-    try {
-      const q = query(collection(db, "posts", postId, "comments"), orderBy("creadoEn", "asc"));
-      const snap = await getDocs(q);
-      const data = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      setCommentsByPost(prev => ({ ...prev, [postId]: data }));
-    } catch (e) {
-      console.log("Error comentarios:", e);
-    }
-  };
-
-  const agregarComentario = async (postId) => {
-    if (!commentDraft.trim() || !user?.uid) return;
-    try {
-      const newComment = {
-        text: commentDraft.trim(),
-        userId: user.uid,
-        userName: perfil?.nombre || "Tú",
-        userEmoji: perfil?.emoji || "👤",
-        creadoEn: serverTimestamp(),
-      };
-      const refDoc = await addDoc(collection(db, "posts", postId, "comments"), newComment);
-      await updateDoc(doc(db, "posts", postId), { comments: increment(1) });
-      setCommentsByPost(prev => ({
-        ...prev,
-        [postId]: [...(prev[postId] || []), { id: refDoc.id, ...newComment, creadoEn: new Date().toISOString() }],
-      }));
-      setCommentDraft("");
-      setPosts(prev => prev.map(post => post.id === postId ? { ...post, comments: (post.comments || 0) + 1 } : post));
-    } catch (e) {
-      console.log("Error al comentar:", e);
-      Alert.alert("No se pudo guardar el comentario");
-    }
-  };
-
-  const toggleFollow = async (targetUser) => {
-    if (!user?.uid || !targetUser?.uid || targetUser.uid === user.uid) return;
-    const alreadyFollowing = followedIds.includes(targetUser.uid);
-    try {
-      const currentUserRef = doc(db, "usuarios", user.uid);
-      const targetRef = doc(db, "usuarios", targetUser.uid);
-      if (alreadyFollowing) {
-        await updateDoc(currentUserRef, { siguiendoIds: arrayRemove(targetUser.uid), siguiendo: increment(-1) });
-        await updateDoc(targetRef, { seguidores: increment(-1) });
-        setFollowedIds(prev => prev.filter(id => id !== targetUser.uid));
-        setPerfil(prev => prev ? { ...prev, siguiendo: Math.max(0, (prev.siguiendo || 0) - 1) } : prev);
-        setProfileFollowing(prev => prev.filter(u => u.uid !== targetUser.uid));
+      const data = await response.json();
+      if (data?.url) {
+        Alert.alert(
+          "💳 Compra de acceso",
+          `Plan ${plan.toUpperCase()} seleccionado. Se abrirá la pantalla de pago para completar tu compra.`,
+          [{ text: "Continuar", onPress: () => Linking.openURL(data.url) }]
+        );
       } else {
-        await updateDoc(currentUserRef, { siguiendoIds: arrayUnion(targetUser.uid), siguiendo: increment(1) });
-        await updateDoc(targetRef, { seguidores: increment(1) });
-        setFollowedIds(prev => prev.includes(targetUser.uid) ? prev : [...prev, targetUser.uid]);
-        setPerfil(prev => prev ? { ...prev, siguiendo: (prev.siguiendo || 0) + 1 } : prev);
-        setProfileFollowing(prev => prev.some(u => u.uid === targetUser.uid) ? prev : [...prev, targetUser]);
+        Alert.alert("Pago listo", `Tu acceso al plan ${plan.toUpperCase()} quedará activo al completar la compra.`);
       }
-      setSearchResults(prev => prev.map(item => item.uid === targetUser.uid ? { ...item, isFollowing: !alreadyFollowing } : item));
-    } catch (e) {
-      console.log("Error follow:", e);
-      Alert.alert("No se pudo actualizar el seguimiento");
+    } catch (error) {
+      console.log("Error creando checkout:", error);
+      Alert.alert("Error", "No pudimos iniciar el pago. Inténtalo de nuevo.");
+    } finally {
+      setLoading(false);
     }
   };
 
-  const subirArchivo = async (uri, path) => {
-    if (!uri) return "";
-    try {
-      const response = await fetch(uri);
-      const blob = await response.blob();
-      const fileName = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const storageRef = ref(storage, `${path}/${fileName}`);
-      await uploadBytes(storageRef, blob);
-      return getDownloadURL(storageRef);
-    } catch (e) {
-      console.log("Error storage upload:", e);
-      throw e;
-    }
-  };
-
-  // ── Interacciones del feed ────────────────────────────
+  // ── Interacciones ─────────────────────────────────────
   const toggleLike = (id) => {
-    const current =
-      posts.find(p => p.id === id) ||
-      userPosts.find(p => p.id === id) ||
-      publicProfilePosts.find(p => p.id === id) ||
-      (selectedPost && selectedPost.id === id ? selectedPost : null);
-    const willLike = !current?.liked;
-    const apply = (p) => p.id === id
-      ? { ...p, liked: willLike, likes: Math.max(0, (p.likes || 0) + (willLike ? 1 : -1)) }
-      : p;
-    setPosts(ps => ps.map(apply));
-    setUserPosts(ps => ps.map(apply));
-    setPublicProfilePosts(ps => ps.map(apply));
-    setSelectedPost(prev => prev && prev.id === id ? apply(prev) : prev);
-    if (user?.uid) {
-      updateDoc(doc(db, "posts", id), {
-        likes: increment(willLike ? 1 : -1),
-        likedBy: willLike ? arrayUnion(user.uid) : arrayRemove(user.uid),
-      }).catch(e => console.log("Error al guardar like:", e));
-    }
+    setPosts(ps => ps.map(p =>
+      p.id === id ? { ...p, liked: !p.liked, likes: (p.likes || 0) + (p.liked ? -1 : 1) } : p
+    ));
   };
 
   const sendReaction = (postId, emoji) => {
-    const prev = userReactions[postId];
+    const prev   = userReactions[postId];
     const isSame = prev === emoji;
     setUserReactions(r => {
       const n = { ...r };
@@ -498,26 +426,11 @@ export default function App() {
       else n[postId] = emoji;
       return n;
     });
-    const updateLikes = (p) => {
-      if (p.id !== postId) return p;
-      const currentLikes = p.likes || 0;
-      if (isSame) {
-        return { ...p, likes: Math.max(0, currentLikes - 1) };
-      }
-      if (!prev) {
-        return { ...p, likes: currentLikes + 1 };
-      }
-      return p;
-    };
-    setPosts(ps => ps.map(updateLikes));
-    setPublicProfilePosts(ps => ps.map(updateLikes));
-    setSelectedPost(prev => {
-      if (!prev || prev.id !== postId) return prev;
-      const currentLikes = prev.likes || 0;
-      if (isSame) return { ...prev, likes: Math.max(0, currentLikes - 1) };
-      if (!prev) return prev;
-      return { ...prev, likes: currentLikes + 1 };
-    });
+    if (!prev && !isSame) {
+      setPosts(ps => ps.map(p =>
+        p.id === postId ? { ...p, likes: (p.likes || 0) + 1 } : p
+      ));
+    }
     setReactionPickerId(null);
   };
 
@@ -525,72 +438,80 @@ export default function App() {
     try {
       await Share.share({
         message: `Mira el contenido de ${post.userName} en GordiFans 🍑\nhttps://gordifans.com`,
-        title: `GordiFans — ${post.userName}`,
       });
-    } catch (e) { console.log("Share error:", e); }
+    } catch {}
   };
 
-  const enviarRegalo = async (post) => {
-    const opciones = [
-      { label: "🌹 Rosa  ·  10 coins", amount: 10 },
-      { label: "💋 Beso  ·  50 coins", amount: 50 },
-      { label: "🔥 Fuego  ·  100 coins", amount: 100 },
-      { label: "💎 Diamante  ·  500 coins", amount: 500 },
-    ];
-    const opcionesUI = opciones.map(item => ({ text: item.label, onPress: async () => {
-      const saldo = wallet || Number(perfil?.coins || 0);
-      if (saldo < item.amount) {
-        Alert.alert("Sin suficientes coins", "Compra coins o vuelve a intentar más tarde.");
-        return;
-      }
-      try {
-        const split = splitCoins(item.amount);
-        await updateDoc(doc(db, "usuarios", user.uid), { coins: increment(-item.amount) });
-        await updateDoc(doc(db, "usuarios", post.userId), { coins: increment(split.creator), ganado: increment(split.creator) });
-        await updateDoc(doc(db, "usuarios", user.uid), { walletTx: arrayUnion({ type: "gift", targetId: post.userId, amount: item.amount, createdAt: new Date().toISOString() }) });
-        await addDoc(collection(db, "wallet_transactions"), {
-          fromUid: user.uid,
-          toUid: post.userId,
-          amount: item.amount,
-          creatorSplit: split.creator,
-          platformSplit: split.platform,
-          createdAt: serverTimestamp(),
-        });
-        setWallet(prev => prev - item.amount);
-        setPerfil(prev => prev ? { ...prev, coins: (prev.coins || 0) - item.amount } : prev);
-        Alert.alert("🎁 Enviado", `Le mandaste ${item.label} a ${post.userName}`);
-      } catch (e) {
-        console.log("Error regalo:", e);
-        Alert.alert("No se pudo enviar el regalo");
-      }
-    }}));
-    Alert.alert(`🪙 Regalo para ${post.userName}`, "Elige tu regalo:", [...opcionesUI, { text: "Cancelar", style: "cancel" }]);
+  const enviarRegalo = (post) => {
+    Alert.alert(
+      `🪙 Regalo para ${post.userName}`,
+      "Elige tu regalo:",
+      [
+        { text: "🌹 Rosa  ·  10 coins",      onPress: () => Alert.alert("🌹 ¡Enviado!", `Le mandaste una rosa a ${post.userName}`) },
+        { text: "💋 Beso  ·  50 coins",      onPress: () => Alert.alert("💋 ¡Enviado!", `Le mandaste un beso a ${post.userName}`) },
+        { text: "🔥 Fuego  ·  100 coins",    onPress: () => Alert.alert("🔥 ¡Enviado!", `Le mandaste fuego a ${post.userName}`) },
+        { text: "💎 Diamante  ·  500 coins", onPress: () => Alert.alert("💎 ¡Enviado!", `Le mandaste un diamante a ${post.userName}`) },
+        { text: "Cancelar", style: "cancel" },
+      ]
+    );
   };
 
-  const verPerfilCreador = (target) => {
-    const uid = target.userId || target.uid;
-    if (!uid) return;
-    if (uid === user?.uid) {
-      setActiveNav("profile");
-      return;
-    }
-    if (uid === "sample") {
-      Alert.alert("Contenido de ejemplo", "Este post es solo una muestra y todavía no tiene un perfil real.");
-      return;
-    }
-    cargarPerfilPublico(uid);
+  const verPerfilCreador = (post) => {
+    if (post.userId === user?.uid) setActiveNav("profile");
+    else Alert.alert(post.userName, `${post.userHandle}\n\n#${(post.tag || "").toLowerCase()}\n\nPróximamente podrás visitar perfiles completos. 🍑`);
   };
-
-  const openPostDetail = (post) => {
-    if (!post) return;
-    setSelectedPost(post);
-    cargarComentarios(post.id);
-  };
-
-  const closePostDetail = () => setSelectedPost(null);
 
   const verPlanesSubscripcion = (post) => {
-    abrirPlanesExclusivos(post.userName);
+    Alert.alert(
+      `🔒 ${post.userName} — Página Exclusiva`,
+      "Elige tu plan:",
+      [
+        { text: "⭐ Fan · $99/mes", onPress: () => createCheckoutSessionForPost(post, "fan") },
+        { text: "💎 VIP · $249/mes", onPress: () => createCheckoutSessionForPost(post, "vip") },
+        { text: "Cerrar", style: "cancel" },
+      ]
+    );
+  };
+
+  const actualizarEstadoPublicacion = async (postId, estado, titulo) => {
+    if (!postId) return;
+    const normalizedEstado = estado === "publicado" ? "publicado" : "rechazada";
+    const normalizedStatus = normalizedEstado === "publicado" ? "published" : "rejected";
+    setPosts(prev => prev.map(post => post.id === postId ? { ...post, estado: normalizedEstado, status: normalizedStatus } : post));
+
+    try {
+      const decision = estado === "publicado" ? "approve" : "reject";
+      const response = await fetch(`${API_BASE}/posts/${encodeURIComponent(postId)}/moderation`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision, userId: user?.uid || "admin" }),
+      });
+
+      if (response.ok) {
+        const postRef = doc(db, "posts", postId);
+        await updateDoc(postRef, {
+          estado: normalizedEstado,
+          status: normalizedStatus,
+          revisadoEn: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
+      } else {
+        throw new Error(`moderation endpoint returned ${response.status}`);
+      }
+
+      Alert.alert("✅", `${titulo} la publicación.`);
+    } catch (error) {
+      console.log("No se pudo actualizar la publicación:", error);
+      Alert.alert("Listo", `Se actualizó localmente y quedó marcada como ${normalizedEstado}.`);
+    }
+  };
+
+  const aprobarPublicacionPendiente = async (postId) => {
+    await actualizarEstadoPublicacion(postId, "publicado", "Aprobé");
+  };
+
+  const rechazarPublicacionPendiente = async (postId) => {
+    await actualizarEstadoPublicacion(postId, "rechazada", "Rechacé");
   };
 
   const fmtN = (n) =>
@@ -614,9 +535,9 @@ export default function App() {
       if (marcaSector === "Otro" && !marcaSectorOtro.trim())
         { Alert.alert("Especifica el sector", 'Seleccionaste "Otro" — escribe a qué sector pertenece'); return; }
       if (!validarRFCMoral(marcaRFC))
-        { Alert.alert("RFC inválido", "El RFC de empresa debe tener 12 caracteres:\n3 letras + 6 dígitos fecha + 3 homoclave\n\nEjemplo: EMX800101AB3\n\nConsúltalo en tu Constancia de Situación Fiscal del SAT."); return; }
+        { Alert.alert("RFC inválido", "El RFC de empresa debe tener 12 caracteres:\n3 letras + 6 dígitos fecha + 3 homoclave\n\nEjemplo: EMX800101AB3"); return; }
       if (!marcaWeb || !validarURL(marcaWeb))
-        { Alert.alert("Sitio web requerido", "El sitio web oficial es obligatorio para verificar tu empresa.\nEj: www.tumarca.com.mx"); return; }
+        { Alert.alert("Sitio web requerido", "El sitio web oficial es obligatorio.\nEj: www.tumarca.com.mx"); return; }
     } else {
       if (!email || !password || !nombre || !userType)
         { Alert.alert("Campos incompletos", "Llena todos los campos"); return; }
@@ -626,7 +547,7 @@ export default function App() {
 
     setLoading(true);
     try {
-      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      const cred        = await createUserWithEmailAndPassword(auth, email, password);
       const sectorFinal = marcaSector === "Otro" ? marcaSectorOtro.trim() : marcaSector;
       let perfilData;
       if (userType === "Marca") {
@@ -634,26 +555,36 @@ export default function App() {
           nombre: marcaContacto, nombreMarca: marcaNombre, email, userType,
           rfc: marcaRFC.toUpperCase().trim(), sector: sectorFinal, sitioWeb: marcaWeb,
           bio: "", link: "", ubicacion: "", fotoPerfil: "", emoji: "🏷️",
-          seguidores: 0, siguiendo: 0, posts: 0, ganado: 0, coins: 100,
+          seguidores: 0, siguiendo: 0, posts: 0, ganado: 0,
           capa1Active: false, capa2Active: false, marcaVerificada: false,
           creadoEn: new Date().toISOString(),
         };
         await setDoc(doc(db, "marcas", cred.user.uid), {
           uid: cred.user.uid, nombre: marcaNombre, contacto: marcaContacto,
-          email, rfc: marcaRFC.toUpperCase().trim(), sector: sectorFinal, sitioWeb: marcaWeb,
-          emoji: "🏷️", verified: false, status: "pendiente", creadoEn: serverTimestamp(),
+          email, rfc: marcaRFC.toUpperCase().trim(), sector: sectorFinal,
+          sitioWeb: marcaWeb, emoji: "🏷️", verified: false, status: "pendiente",
+          creadoEn: serverTimestamp(),
         });
       } else {
         perfilData = {
           nombre, email, userType, bio: "", link: "", ubicacion: "", fotoPerfil: "",
-          emoji: "👤", seguidores: 0, siguiendo: 0, posts: 0, ganado: 0, coins: 100,
+          emoji: "👤", seguidores: 0, siguiendo: 0, posts: 0, ganado: 0,
           capa1Active: false, capa2Active: false,
           creadoEn: new Date().toISOString(),
         };
       }
       await setDoc(doc(db, "usuarios", cred.user.uid), perfilData);
-      setUser(cred.user); setPerfil(perfilData); setWallet(100);
-      await cargarPosts(cred.user.uid); await cargarMarcas(); await cargarPerfilCompleto(cred.user.uid);
+      const backendPayload = {
+        email,
+        nombre: userType === "Marca" ? (marcaNombre || nombre || "Marca") : (nombre || "Usuario"),
+        tipoUsuario: userType.toLowerCase(),
+        password,
+      };
+      await registerUserInBackend(cred.user, backendPayload).catch(() => null);
+      const backendProfile = await syncUserProfileFromBackend(cred.user);
+      const mergedPerfil = backendProfile ? { ...perfilData, ...backendProfile } : perfilData;
+      setUser(cred.user); setPerfil(mergedPerfil);
+      await cargarPosts(cred.user); await cargarMarcas();
       setScreen("home");
       if (userType === "Marca")
         Alert.alert("✅ Registro recibido", `Bienvenida, ${marcaNombre}.\n\nRevisaremos tu información y te notificaremos en 24-48 horas hábiles.`);
@@ -671,8 +602,11 @@ export default function App() {
     try {
       const cred = await signInWithEmailAndPassword(auth, email, password);
       const snap = await getDoc(doc(db, "usuarios", cred.user.uid));
-      setUser(cred.user); setPerfil(snap.data()); setWallet(Number(snap.data()?.coins || 0));
-      await cargarPosts(cred.user.uid); await cargarMarcas(); await cargarPerfilCompleto(cred.user.uid);
+      const backendProfile = await syncUserProfileFromBackend(cred.user);
+      const perfilData = snap.data() || {};
+      const mergedPerfil = backendProfile ? { ...perfilData, ...backendProfile } : perfilData;
+      setUser(cred.user); setPerfil(mergedPerfil);
+      await cargarPosts(cred.user); await cargarMarcas();
       setScreen("home");
     } catch { Alert.alert("Error", "Correo o contraseña incorrectos"); }
     setLoading(false);
@@ -681,9 +615,8 @@ export default function App() {
   // ── Logout ────────────────────────────────────────────
   const handleLogout = async () => {
     await signOut(auth);
-    setUser(null); setPerfil(null); setPosts([]); setUserPosts([]); setMarcasVerif([]);
-    setUserReactions({}); setReactionPickerId(null); setFollowedIds([]); setSearchResults([]);
-    setActiveCommentPostId(null); setCommentDraft(""); setWallet(0);
+    setUser(null); setPerfil(null); setPosts([]); setMarcasVerif([]);
+    setUserReactions({}); setReactionPickerId(null);
     limpiarFormAuth();
     setScreen("splash");
   };
@@ -718,198 +651,198 @@ export default function App() {
     setLoading(false);
   };
 
+  // ── Foto de perfil → Storage ──────────────────────────
   const elegirFotoPerfil = async () => {
     const permiso = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permiso.granted) { Alert.alert("Permiso necesario", "Necesitamos acceso a tu galería"); return; }
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images, allowsEditing: true, aspect: [1, 1], quality: 0.9 });
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true, aspect: [1, 1], quality: 0.8,
+    });
     if (!result.canceled) {
-      const asset = result.assets[0];
+      setLoading(true);
+      setUploadProgress("Subiendo foto de perfil...");
       try {
-        const url = await subirArchivo(asset.uri, "profiles");
+        const uri = result.assets[0].uri;
+        const url = await uploadToStorage(uri, `perfiles/${user.uid}/foto_${Date.now()}.jpg`);
         await updateDoc(doc(db, "usuarios", user.uid), { fotoPerfil: url });
         setPerfil({ ...perfil, fotoPerfil: url });
+        Alert.alert("✅", "Foto de perfil actualizada");
       } catch (e) {
-        console.log("Error storage profile:", e);
-        Alert.alert("No se pudo subir la foto");
+        console.log("Error foto perfil:", e);
+        Alert.alert("Error", "No se pudo actualizar la foto");
       }
+      setUploadProgress("");
+      setLoading(false);
     }
-  };
-
-  const abrirPlanesExclusivos = (creatorName = "esta creadora", creatorId = null) => {
-    setExclusivePlansCreator(creatorName);
-    setExclusivePlansCreatorId(creatorId);
-    setShowExclusivePlans(true);
-  };
-
-  const abrirCheckoutExclusivo = async (planId = "monthly") => {
-    const base = "https://gordifans.com/planes";
-    const creatorParam = exclusivePlansCreatorId ? `&creator=${exclusivePlansCreatorId}` : "";
-    const urls = {
-      weekly: `${base}?plan=weekly${creatorParam}`,
-      monthly: `${base}?plan=monthly${creatorParam}`,
-      ppv: `${base}?plan=ppv${creatorParam}`,
-    };
-    try {
-      await Linking.openURL(urls[planId] || urls.monthly);
-    } catch {
-      Alert.alert("No se pudo abrir el pago", "Intenta de nuevo más tarde");
-    }
-  };
-
-  const confirmarSuscripcion = async () => {
-    if (!user?.uid || !exclusivePlansCreatorId) return;
-    try {
-      await updateDoc(doc(db, "usuarios", user.uid), { suscritoIds: arrayUnion(exclusivePlansCreatorId) });
-      setSubscribedCreators(prev => prev.includes(exclusivePlansCreatorId) ? prev : [...prev, exclusivePlansCreatorId]);
-      setShowExclusivePlans(false);
-      Alert.alert("✅ Suscripción activa", "Ahora tienes acceso al contenido exclusivo de esta creadora.");
-    } catch (e) {
-      console.log("Error suscripción:", e);
-      Alert.alert("No se pudo activar", "Intenta de nuevo más tarde");
-    }
-  };
-
-  const abrirCheckoutCoins = async () => {
-    try {
-      await Linking.openURL("https://gordifans.com/coins");
-    } catch {
-      Alert.alert("No se pudo abrir la compra", "Intenta de nuevo más tarde");
-    }
-  };
-
-  const marcarNotificacionLeida = async (id) => {
-    setNotifications(prev => prev.map(item => item.id === id ? { ...item, read: true } : item));
   };
 
   // ── Activar Capa 2 ────────────────────────────────────
   const activarCapa2 = () => {
     Alert.alert(
-      "🔒 Página Exclusiva",
-      "Aquí puedes habilitar acceso premium para contenido sugerente, artístico y más explícito dentro de los límites de la tienda.\n\n• Sin contenido pornográfico\n• Planes semanales y mensuales\n• El pago sale de nuestra web segura",
+      "🔒 Activar Página Exclusiva",
+      "Elige el plan base de tu página premium:",
       [
+        { text: "⭐ Fan · $99/mes", onPress: async () => activarCapa2ConPlan("fan") },
+        { text: "💎 VIP · $249/mes", onPress: async () => activarCapa2ConPlan("vip") },
         { text: "Cancelar", style: "cancel" },
-        { text: "Ver planes", onPress: () => abrirPlanesExclusivos(perfil?.nombre || "esta creadora") },
-        { text: "Activar", onPress: async () => {
-          try {
-            await updateDoc(doc(db, "usuarios", user.uid), { capa2Active: true });
-            setPerfil({ ...perfil, capa2Active: true });
-            abrirPlanesExclusivos(perfil?.nombre || "esta creadora");
-            Alert.alert("🔒 ¡Listo!", "Tu página exclusiva quedó habilitada. Ahora puedes publicar contenido premium desde el botón +.");
-          } catch { Alert.alert("Error", "No se pudo activar"); }
-        }}
       ]
     );
   };
 
-  // ── Nuevo post ────────────────────────────────────────
-  const cancelarNuevoPost = () => {
-    setNuevoPostMediaType("image"); setNuevoPostMediaUri(null); setNuevoPostCaption(""); setNuevoPostTag("Lifestyle");
-    setNuevoPostTipo("publico"); setNuevoPostMarca(""); setNuevoPostTier("fan");
-    setNuevoPostStep(1); setShowNuevoPost(false);
+  const activarCapa2ConPlan = async (plan) => {
+    const normalizedPlan = normalizePlanTier(plan || "fan");
+    try {
+      await updateDoc(doc(db, "usuarios", user.uid), {
+        capa2Active: true,
+        premiumPlan: normalizedPlan,
+        plan: normalizedPlan,
+        tier: normalizedPlan,
+      });
+      setPerfil({ ...perfil, capa2Active: true, premiumPlan: normalizedPlan, plan: normalizedPlan, tier: normalizedPlan });
+      Alert.alert("🔒 ¡Activada!", `Tu página exclusiva quedó activa con el plan ${normalizedPlan.toUpperCase()}.`);
+    } catch { Alert.alert("Error", "No se pudo activar"); }
   };
 
+  // ── Nuevo post ────────────────────────────────────────
+  const cancelarNuevoPost = () => {
+    setNuevoPostImagen(null); setNuevoPostCaption(""); setNuevoPostTag("Lifestyle");
+    setNuevoPostTipo("publico"); setNuevoPostMarca(""); setNuevoPostTier("fan");
+    setNuevoPostEsVideo(false); setNuevoPostStep(1); setShowNuevoPost(false);
+  };
+
+  // ── Elegir imagen o video → Storage ──────────────────
   const elegirMediaPost = async () => {
     const permiso = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permiso.granted) { Alert.alert("Permiso necesario", "Necesitamos acceso a tu galería"); return; }
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.All, allowsEditing: false });
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.All,  // ← imágenes Y videos
+      allowsEditing: true,
+      aspect: [4, 5],
+      quality: 0.8,
+      videoMaxDuration: 60,  // máximo 60 segundos
+    });
     if (!result.canceled) {
-      const asset = result.assets[0];
-      const selectedType = asset.type === "video" ? "video" : "image";
-      setNuevoPostMediaType(selectedType);
-      if (selectedType === "image") {
-        const sizeKB = asset.fileSize ? asset.fileSize / 1024 : 0;
-        if (sizeKB > 2000) { Alert.alert("Imagen muy pesada", `~${Math.round(sizeKB)}KB. Recórtala o usa una versión más ligera.`); return; }
-      }
-      if (selectedType === "video" && !asset.uri) {
-        Alert.alert("Selecciona un video", "Por favor elige un archivo de video.");
-        return;
-      }
-      setNuevoPostMediaUri(asset.uri);
+      const asset   = result.assets[0];
+      const esVideo = asset.type === "video";
+      setNuevoPostImagen(asset.uri);
+      setNuevoPostEsVideo(esVideo);
     }
   };
 
   const irAPaso2 = () => {
-    if (!nuevoPostMediaUri) { Alert.alert("Sin contenido", "Selecciona una imagen o video primero"); return; }
+    if (!nuevoPostImagen) { Alert.alert("Sin contenido", "Selecciona una foto o video primero"); return; }
     setNuevoPostStep(2);
   };
 
+  // ── Publicar post → sube a Storage primero ────────────
   const publicarPost = async () => {
-    if (nuevoPostTipo === "marca" && !nuevoPostMarca) { Alert.alert("Selecciona una marca", "Elige la marca con la que colaboras"); return; }
-    if (nuevoPostTipo === "pagina" && !perfil?.capa2Active) { Alert.alert("Capa 2 no activa", "Activa tu Página Exclusiva desde tu Perfil"); return; }
+    if (nuevoPostTipo === "marca" && !nuevoPostMarca)
+      { Alert.alert("Selecciona una marca", "Elige la marca con la que colaboras"); return; }
+    if (nuevoPostTipo === "pagina" && !perfil?.capa2Active)
+      { Alert.alert("Capa 2 no activa", "Activa tu Página Exclusiva desde tu Perfil"); return; }
+
     setLoading(true);
     try {
-      const uploadedMedia = await subirArchivo(nuevoPostMediaUri, "posts");
-      if (!uploadedMedia) { Alert.alert("Sin contenido", "No se pudo preparar el archivo para subir."); return; }
-      const estado = nuevoPostTipo === "marca" ? "pendiente_aprobacion" : "publicado";
+      // 1. Subir archivo a Storage
+      const ext      = nuevoPostEsVideo ? "mp4" : "jpg";
+      const carpeta  = nuevoPostTipo === "pagina" ? "exclusivo" : "posts";
+      const path     = `${carpeta}/${user.uid}/${Date.now()}.${ext}`;
+
+      setUploadProgress(nuevoPostEsVideo ? "Subiendo video..." : "Subiendo imagen...");
+      const mediaUrl = await uploadToStorage(nuevoPostImagen, path);
+      setUploadProgress("Publicando...");
+
+      // 2. Guardar en Firestore solo la URL
+      const estado   = nuevoPostTipo === "marca" ? "pendiente_aprobacion" : "publicado";
+      const status   = nuevoPostTipo === "marca" ? "pending_review" : "published";
       const postData = {
-        userId:     user.uid,
-        userName:   perfil.userType === "Marca" ? (perfil.nombreMarca || perfil.nombre) : perfil.nombre,
-        userHandle: `@${perfil.nombre.toLowerCase().replace(/ /g, "")}`,
-        userEmoji:  perfil.emoji,
-        userFoto:   perfil.fotoPerfil || "",
-        imagen:     uploadedMedia,
-        mediaUrl:   uploadedMedia,
-        mediaType:  nuevoPostMediaType,
-        caption:    nuevoPostCaption,
-        tag:        nuevoPostTag,
-        tipo:       nuevoPostTipo,
-        marca:      nuevoPostTipo === "marca"  ? nuevoPostMarca : "",
-        tier:       nuevoPostTipo === "pagina" ? nuevoPostTier  : "",
+        uid:        user.uid,
+        userId:      user.uid,
+        userName:    perfil.userType === "Marca" ? (perfil.nombreMarca || perfil.nombre) : perfil.nombre,
+        userHandle:  `@${perfil.nombre.toLowerCase().replace(/ /g, "")}`,
+        userEmoji:   perfil.emoji,
+        userFoto:    perfil.fotoPerfil || "",
+        imagen:      mediaUrl,
+        esVideo:     nuevoPostEsVideo,
+        caption:     nuevoPostCaption,
+        tag:         nuevoPostTag,
+        tipo:        nuevoPostTipo,
+        marca:       nuevoPostTipo === "marca"  ? nuevoPostMarca : "",
+        tier:        nuevoPostTipo === "pagina" ? nuevoPostTier  : "",
         estado,
+        status,
         likes: 0, comments: 0,
         isMarca: perfil.userType === "Marca",
         hasLink: !!perfil.link,
         link:    perfil.link || "",
         creadoEn: new Date().toISOString(),
+        createdAt: new Date().toISOString(),
+        mediaType: nuevoPostEsVideo ? "video" : "image",
+        visibility: nuevoPostTipo === "pagina" ? "premium" : "public",
+        category: nuevoPostTag,
+        isPremium: nuevoPostTipo === "pagina",
+        authorName: perfil.userType === "Marca" ? (perfil.nombreMarca || perfil.nombre) : perfil.nombre,
       };
-      await addDoc(collection(db, "posts"), postData);
+
+      try {
+        const response = await fetch(`${API_BASE}/posts`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(postData),
+        });
+        if (!response.ok) {
+          throw new Error("post backend failed");
+        }
+      } catch (backendError) {
+        console.log("Backend post no disponible, usando Firestore local:", backendError);
+        await addDoc(collection(db, "posts"), postData);
+      }
+
       await updateDoc(doc(db, "usuarios", user.uid), { posts: (perfil.posts || 0) + 1 });
       setPerfil({ ...perfil, posts: (perfil.posts || 0) + 1 });
-      cancelarNuevoPost(); await cargarPosts(); await cargarPerfilCompleto(user.uid); setActiveNav("home");
+      cancelarNuevoPost();
+      await cargarPosts(user); setActiveNav("home");
+
       if (nuevoPostTipo === "marca")
-        Alert.alert("⏳ En revisión", `Tu post con ${nuevoPostMarca} será visible en el feed una vez que la marca lo apruebe (24-48 hrs).`);
+        Alert.alert("⏳ En revisión", `Tu post con ${nuevoPostMarca} aparecerá en el feed tras aprobación (24-48 hrs).`);
       else
         Alert.alert("¡Listo!", nuevoPostTipo === "pagina" ? "🔒 Publicado en tu Página Exclusiva" : "🎉 ¡Post publicado!");
-    } catch {
-      Alert.alert("No se pudo publicar", "• El contenido puede ser muy pesado\n• Verifica tu conexión\n• Intenta con otro archivo");
+    } catch (e) {
+      console.log("Error publicando:", e);
+      Alert.alert("No se pudo publicar", "Verifica tu conexión e intenta de nuevo.");
     }
+    setUploadProgress("");
     setLoading(false);
   };
 
-  // ── Render item feed TikTok ───────────────────────────
+  // ── Render item feed ──────────────────────────────────
   const renderFeedItem = ({ item: post }) => {
-    const mediaUrl   = post.mediaUrl || post.imagen;
-    const isVideo    = post.mediaType === "video";
-    const hasMedia   = mediaUrl && mediaUrl.length > 10;
+    const hasFoto    = post.imagen && post.imagen.length > 10;
     const esMarca    = post.tipo === "marca" && post.marca;
     const esPagina   = post.tipo === "pagina";
     const esMiPost   = post.userId === user?.uid;
-    const estaPend   = post.estado === "pendiente_aprobacion" && !esMiPost;
-    const estaSuscrito = esPagina && subscribedCreators.includes(post.userId);
+    const estaPend   = getPostStatusKey(post) === "pending" && !esMiPost;
     if (estaPend) return null;
 
-    // ── Contenido de Capa 2 bloqueado para no suscriptores ──
-    if (esPagina && !esMiPost && !estaSuscrito) {
+    const hasEntitlement = canAccessPremiumContent({ userId: user?.uid, post, entitlements });
+
+    // Contenido Capa 2 bloqueado
+    if (esPagina && !esMiPost && !hasEntitlement) {
       return (
         <View style={{ height: feedHeight, width: SCREEN_W, backgroundColor: "#0D0D0D", alignItems: "center", justifyContent: "center" }}>
-          {isVideo ? (
-            <View style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(0,0,0,0.4)", alignItems: "center", justifyContent: "center" }]}>
-              <Text style={{ fontSize: 72, opacity: 0.1 }}>🎬</Text>
-            </View>
-          ) : hasMedia ? (
-            <Image source={{ uri: mediaUrl }} style={[StyleSheet.absoluteFill, { opacity: 0.06 }]} resizeMode="cover" />
-          ) : null}
+          {hasFoto && <Image source={{ uri: post.imagen }} style={[StyleSheet.absoluteFill, { opacity: 0.06 }]} resizeMode="cover" />}
           <LinearGradient colors={["#0D0D0D", "#1a0a2e", "#0D0D0D"]} style={StyleSheet.absoluteFill} />
           <View style={s.lockCard}>
             <Text style={s.lockIcon}>🔒</Text>
             <Text style={s.lockTitle}>Contenido exclusivo</Text>
             <Text style={s.lockCreator}>{post.userName}</Text>
             <Text style={s.lockDesc}>Suscríbete a la Página Exclusiva de {post.userName} para ver este contenido</Text>
-            <TouchableOpacity style={s.lockBtn} onPress={() => abrirPlanesExclusivos(post.userName, post.userId)}>
+            <TouchableOpacity style={s.lockBtn} onPress={() => verPlanesSubscripcion(post)}>
               <Text style={s.lockBtnText}>Ver planes de suscripción</Text>
             </TouchableOpacity>
           </View>
-          <TouchableOpacity style={s.lockInfo} onPress={() => verPerfilCreador(post)} activeOpacity={0.85}>
+          <View style={s.lockInfo}>
             <View style={s.tikAvatar}>
               {post.userFoto && post.userFoto.length > 10
                 ? <Image source={{ uri: post.userFoto }} style={s.tikAvatarImg} />
@@ -917,37 +850,33 @@ export default function App() {
               }
             </View>
             <Text style={[s.tikName, { marginLeft: 8 }]}>{post.userName}</Text>
-          </TouchableOpacity>
+          </View>
         </View>
       );
     }
 
-    // ── Post normal ──────────────────────────────────────
-    const userReaction = userReactions[post.id];
+    const userReaction  = userReactions[post.id];
     const reactionEmoji = userReaction || (post.liked ? "❤️" : "🤍");
-    const pickerOpen = reactionPickerId === post.id;
+    const pickerOpen    = reactionPickerId === post.id;
 
     return (
       <View style={{ height: feedHeight, width: SCREEN_W, backgroundColor: post.color || "#0D0D0D" }}>
-        {isVideo ? (
-          <Video
-            source={{ uri: mediaUrl }}
-            useNativeControls
-            shouldPlay={false}
-            isLooping
-            resizeMode="cover"
-            style={StyleSheet.absoluteFill}
-          />
-        ) : hasMedia ? (
-          <Image source={{ uri: mediaUrl }} style={StyleSheet.absoluteFill} resizeMode="cover" />
-        ) : (
-          <View style={[StyleSheet.absoluteFill, s.tikBgPlaceholder]}>
-            <Text style={s.tikBgEmoji}>{post.fgEmoji || post.userEmoji || "🍑"}</Text>
-          </View>
-        )}
+        {hasFoto
+          ? post.esVideo
+            ? (
+              // Video — muestra thumbnail con ícono de play
+              <View style={[StyleSheet.absoluteFill, { alignItems: "center", justifyContent: "center", backgroundColor: "#000" }]}>
+                <Image source={{ uri: post.imagen }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+                <View style={s.playBtn}><Text style={{ fontSize: 40 }}>▶️</Text></View>
+              </View>
+            )
+            : <Image source={{ uri: post.imagen }} style={StyleSheet.absoluteFill} resizeMode="cover" />
+          : <View style={[StyleSheet.absoluteFill, s.tikBgPlaceholder]}>
+              <Text style={s.tikBgEmoji}>{post.fgEmoji || post.userEmoji || "🍑"}</Text>
+            </View>
+        }
         <LinearGradient colors={["transparent", "rgba(0,0,0,0.85)"]} style={s.tikGrad} />
 
-        {/* Badges */}
         {esMarca && (
           <View style={s.tikSponsorBadge}>
             <Text style={s.tikSponsorText}>🏷️ Patrocinado · {post.marca}</Text>
@@ -958,75 +887,52 @@ export default function App() {
             <Text style={s.tikSponsorText}>🔒 Exclusivo (solo tú lo ves completo)</Text>
           </View>
         )}
-        {estaSuscrito && esPagina && !esMiPost && (
-          <View style={[s.tikSponsorBadge, { backgroundColor: "rgba(62, 152, 255, 0.9)" }]}> 
-            <Text style={s.tikSponsorText}>✅ Acceso exclusivo activo</Text>
-          </View>
-        )}
-        <TouchableOpacity style={s.tikInfo} onPress={() => verPerfilCreador(post)} activeOpacity={0.85}>
-          <View style={s.tikAvatar}>
-            {post.userFoto && post.userFoto.length > 10
-              ? <Image source={{ uri: post.userFoto }} style={s.tikAvatarImg} />
-              : <Text style={{ fontSize: 16 }}>{post.userEmoji || "👤"}</Text>
-            }
-          </View>
-          <View style={{ flex: 1, marginLeft: 10 }}>
+
+        <View style={s.tikInfo}>
+          <View style={s.tikCreatorRow}>
+            <View style={s.tikAvatar}>
+              {post.userFoto && post.userFoto.length > 10
+                ? <Image source={{ uri: post.userFoto }} style={s.tikAvatarImg} />
+                : <Text style={{ fontSize: 16 }}>{post.userEmoji || "👤"}</Text>
+              }
+            </View>
             <Text style={s.tikName}>{post.userName}</Text>
             <Text style={{ color: "#E8185A", fontSize: 14 }}> ✓</Text>
-            {post.hasLink && (
-              <TouchableOpacity style={s.tikExclBtn} onPress={() => abrirPlanesExclusivos(post.userName, post.userId)}>
-                <Text style={s.tikExclText}>Ver exclusivo</Text>
-              </TouchableOpacity>
-            )}
+            {post.hasLink && <TouchableOpacity style={s.tikExclBtn}><Text style={s.tikExclText}>Ver exclusivo</Text></TouchableOpacity>}
           </View>
-        </TouchableOpacity>
-        {post.tag ? <Text style={s.tikTags}>#{post.tag.toLowerCase().replace(/\s/g, "")}</Text> : null}
-        {post.caption ? <Text style={s.tikCaption} numberOfLines={2}>{post.caption}</Text> : null}
-        <View style={{ flexDirection: "row", alignItems: "center" }}>
-          <Text style={{ color: "#fff", fontSize: 13, marginRight: 4 }}>♪</Text>
-          <Text style={s.tikAudioText}>{post.userName} · GordiFans</Text>
+          {post.tag ? <Text style={s.tikTags}>#{post.tag.toLowerCase().replace(/\s/g, "")}</Text> : null}
+          {post.caption ? <Text style={s.tikCaption} numberOfLines={2}>{post.caption}</Text> : null}
+          <View style={{ flexDirection: "row", alignItems: "center" }}>
+            <Text style={{ color: "#fff", fontSize: 13, marginRight: 4 }}>♪</Text>
+            <Text style={s.tikAudioText}>{post.userName} · GordiFans</Text>
+          </View>
         </View>
 
-        {/* Acciones derechas */}
         <View style={s.tikActions}>
-          {/* ❤️ Like / reacción (long press para picker) */}
-          <TouchableOpacity
-            style={s.tikAction}
+          <TouchableOpacity style={s.tikAction}
             onPress={() => {
               if (pickerOpen) { setReactionPickerId(null); return; }
-              if (userReaction) sendReaction(post.id, userReaction); // quitar reacción
+              if (userReaction) sendReaction(post.id, userReaction);
               else toggleLike(post.id);
             }}
             onLongPress={() => setReactionPickerId(pickerOpen ? null : post.id)}
-            delayLongPress={400}
-          >
+            delayLongPress={400}>
             <Text style={s.tikActionIcon}>{reactionEmoji}</Text>
             <Text style={s.tikActionCount}>{fmtN(post.likes || 0)}</Text>
           </TouchableOpacity>
-
-          {/* 💬 Comentarios */}
           <TouchableOpacity style={s.tikAction}
-            onPress={() => {
-              setActiveCommentPostId(post.id);
-              cargarComentarios(post.id);
-            }}>
+            onPress={() => Alert.alert("💬 Comentarios", "El sistema de comentarios llega próximamente. 🍑")}>
             <Text style={s.tikActionIcon}>💬</Text>
             <Text style={s.tikActionCount}>{post.comments || 0}</Text>
           </TouchableOpacity>
-
-          {/* 🪙 Regalo */}
           <TouchableOpacity style={s.tikAction} onPress={() => enviarRegalo(post)}>
             <Text style={s.tikActionIcon}>🪙</Text>
             <Text style={s.tikActionCount}>Regalo</Text>
           </TouchableOpacity>
-
-          {/* ↗️ Compartir */}
           <TouchableOpacity style={s.tikAction} onPress={() => compartirPost(post)}>
             <Text style={s.tikActionIcon}>↗️</Text>
             <Text style={s.tikActionCount}>Compartir</Text>
           </TouchableOpacity>
-
-          {/* Avatar creador → perfil */}
           <TouchableOpacity style={s.tikCreatorPfp} onPress={() => verPerfilCreador(post)}>
             {post.userFoto && post.userFoto.length > 10
               ? <Image source={{ uri: post.userFoto }} style={s.tikCreatorPfpImg} />
@@ -1035,20 +941,13 @@ export default function App() {
           </TouchableOpacity>
         </View>
 
-        {/* Reaction picker — aparece con long press */}
         {pickerOpen && (
-          <TouchableOpacity
-            style={StyleSheet.absoluteFill}
-            onPress={() => setReactionPickerId(null)}
-            activeOpacity={1}
-          >
+          <TouchableOpacity style={StyleSheet.absoluteFill} onPress={() => setReactionPickerId(null)} activeOpacity={1}>
             <View style={s.reactionBar}>
               {REACTIONS.map(emoji => (
-                <TouchableOpacity
-                  key={emoji}
+                <TouchableOpacity key={emoji}
                   style={[s.reactionBubble, userReaction === emoji && s.reactionBubbleActive]}
-                  onPress={() => sendReaction(post.id, emoji)}
-                >
+                  onPress={() => sendReaction(post.id, emoji)}>
                   <Text style={s.reactionEmoji}>{emoji}</Text>
                 </TouchableOpacity>
               ))}
@@ -1068,9 +967,6 @@ export default function App() {
         <StatusBar barStyle="light-content" backgroundColor="#0D0D0D" />
         <ScrollView contentContainerStyle={s.splash} showsVerticalScrollIndicator={false}>
           <Image source={LOGO} style={s.splashLogoImg} resizeMode="contain" />
-          <Text style={s.splashLogo}><Text style={s.splashLogoG}>Gordi</Text><Text style={s.splashLogoF}>Fans</Text></Text>
-          <Text style={s.splashTagline}>Tu cuerpo es arte. Compártelo.</Text>
-          <Text style={s.splashArc}>Tu comunidad curvy mexicana</Text>
           <View style={s.splashFeats}>
             <View style={s.feat}><View style={s.featIcon}><Text style={s.featIconText}>👥</Text></View><View style={s.featBody}><Text style={s.featTitle}>Comunidad real</Text><Text style={s.featSub}>Creadoras y fans que se celebran</Text></View></View>
             <View style={s.feat}><View style={s.featIcon}><Text style={s.featIconText}>🎬</Text></View><View style={s.featBody}><Text style={s.featTitle}>Contenido sin filtros</Text><Text style={s.featSub}>Baile, moda, vida, lo que quieras</Text></View></View>
@@ -1098,7 +994,7 @@ export default function App() {
           <StatusBar barStyle="light-content" backgroundColor="#0D0D0D" />
           <ScrollView contentContainerStyle={s.authScroll}>
             <TouchableOpacity onPress={() => setShowRecuperar(false)} style={s.authBack}><Text style={s.authBackText}>← Volver</Text></TouchableOpacity>
-            <Image   source={LOGO}  style={s.authLogoImg}  resizeMode="contain"/>
+            <Image source={LOGO} style={s.authLogoImg} resizeMode="contain" />
             <Text style={s.authTitle}>Recuperar contraseña</Text>
             <Text style={s.label}>Correo registrado</Text>
             <TextInput style={s.input} placeholder="tu@correo.com" placeholderTextColor="#666" value={emailRecuperar} onChangeText={setEmailRecuperar} keyboardType="email-address" autoCapitalize="none" />
@@ -1116,7 +1012,6 @@ export default function App() {
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
           <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
             <ScrollView contentContainerStyle={s.authScroll} keyboardShouldPersistTaps="handled">
-
               <TouchableOpacity onPress={() => setScreen("splash")} style={s.authBack}><Text style={s.authBackText}>← Volver</Text></TouchableOpacity>
               <Image source={LOGO} style={s.authLogoImg} resizeMode="contain" />
               <Text style={s.authTitle}>{authMode === "register" ? "Crear cuenta" : "Iniciar sesión"}</Text>
@@ -1143,18 +1038,18 @@ export default function App() {
                   {userType === "Marca" && (
                     <>
                       <View style={s.marcaInfoBox}>
-                        <Text style={s.marcaInfoText}>🏷️ Las cuentas de Marca son revisadas manualmente. Te notificaremos en 24-48 horas hábiles tras verificar RFC, sitio web y datos.</Text>
+                        <Text style={s.marcaInfoText}>🏷️ Las cuentas de Marca son revisadas manualmente. Te notificaremos en 24-48 horas tras verificar RFC, sitio web y datos.</Text>
                       </View>
                       <Text style={s.label}>Nombre de la empresa / marca *</Text>
                       <TextInput style={s.input} placeholder="Ej. Electrolit México S.A. de C.V." placeholderTextColor="#666" value={marcaNombre} onChangeText={setMarcaNombre} />
                       <Text style={s.label}>Nombre del contacto *</Text>
-                      <TextInput style={s.input} placeholder="Nombre del responsable de la cuenta" placeholderTextColor="#666" value={marcaContacto} onChangeText={setMarcaContacto} />
-                      <Text style={s.label}>RFC de la empresa * (12 caracteres — persona moral)</Text>
+                      <TextInput style={s.input} placeholder="Nombre del responsable" placeholderTextColor="#666" value={marcaContacto} onChangeText={setMarcaContacto} />
+                      <Text style={s.label}>RFC de la empresa * (12 caracteres)</Text>
                       <TextInput style={s.input} placeholder="Ej: EMX800101AB3" placeholderTextColor="#666"
                         value={marcaRFC}
                         onChangeText={t => setMarcaRFC(t.toUpperCase().replace(/[^A-ZÑ&0-9]/g, "").slice(0, 12))}
                         autoCapitalize="characters" maxLength={12} />
-                      <Text style={s.labelNote}>3 letras + 6 dígitos fecha constitución + 3 homoclave. Sin espacios. Lo encuentras en tu Constancia de Situación Fiscal del SAT.</Text>
+                      <Text style={s.labelNote}>3 letras + 6 dígitos fecha + 3 homoclave. Sin espacios.</Text>
                       <Text style={[s.label, { marginTop: 10 }]}>Sector *</Text>
                       <View style={s.sectorGrid}>
                         {SECTORES.map(sec => (
@@ -1167,12 +1062,12 @@ export default function App() {
                       {marcaSector === "Otro" && (
                         <>
                           <Text style={s.label}>Especifica el sector *</Text>
-                          <TextInput style={s.input} placeholder="Ej. Telecomunicaciones, Educación, Deporte..." placeholderTextColor="#666" value={marcaSectorOtro} onChangeText={setMarcaSectorOtro} />
+                          <TextInput style={s.input} placeholder="Ej. Telecomunicaciones, Educación..." placeholderTextColor="#666" value={marcaSectorOtro} onChangeText={setMarcaSectorOtro} />
                         </>
                       )}
-                      <Text style={[s.label, { marginTop: 8 }]}>Sitio web oficial * (requerido para verificación)</Text>
+                      <Text style={[s.label, { marginTop: 8 }]}>Sitio web oficial *</Text>
                       <TextInput style={s.input} placeholder="www.tumarca.com.mx" placeholderTextColor="#666" value={marcaWeb} onChangeText={setMarcaWeb} autoCapitalize="none" autoCorrect={false} keyboardType="url" />
-                      <Text style={s.labelNote}>Lo usamos para confirmar que la empresa es real y legítima.</Text>
+                      <Text style={s.labelNote}>Obligatorio para verificar que la empresa es legítima.</Text>
                     </>
                   )}
                 </>
@@ -1180,15 +1075,9 @@ export default function App() {
 
               <Text style={[s.label, { marginTop: 12 }]}>Correo electrónico *</Text>
               <TextInput style={s.input} placeholder="correo@ejemplo.com" placeholderTextColor="#666" value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
-
               <Text style={s.label}>Contraseña *</Text>
-              <PasswordInput
-                value={password}
-                onChange={setPassword}
-                show={showPass}
-                onToggle={() => setShowPass(v => !v)}
-                placeholder={authMode === "register" ? "Mínimo 8 caracteres" : "Tu contraseña"}
-              />
+              <PasswordInput value={password} onChange={setPassword} show={showPass} onToggle={() => setShowPass(v => !v)}
+                placeholder={authMode === "register" ? "Mínimo 8 caracteres" : "Tu contraseña"} />
 
               {authMode === "register" && password.length > 0 && (
                 <View style={s.passHints}>
@@ -1202,13 +1091,10 @@ export default function App() {
               <TouchableOpacity style={[s.btnPrimary, { marginTop: 8 }]} onPress={authMode === "register" ? handleRegister : handleLogin}>
                 <Text style={s.btnPrimaryText}>{loading ? "Cargando..." : authMode === "register" ? "Registrarme" : "Entrar"}</Text>
               </TouchableOpacity>
-
               {authMode === "login" && <TouchableOpacity onPress={() => setShowRecuperar(true)}><Text style={s.recuperar}>¿Olvidaste tu contraseña?</Text></TouchableOpacity>}
-
               <TouchableOpacity onPress={() => { setAuthMode(authMode === "register" ? "login" : "register"); limpiarFormAuth(); }}>
                 <Text style={s.authSwitch}>{authMode === "register" ? "¿Ya tienes cuenta? Inicia sesión" : "¿No tienes cuenta? Regístrate gratis"}</Text>
               </TouchableOpacity>
-
             </ScrollView>
           </TouchableWithoutFeedback>
         </KeyboardAvoidingView>
@@ -1231,27 +1117,22 @@ export default function App() {
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : "height"}>
           <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
             <ScrollView style={s.scroll} contentContainerStyle={{ padding: 20 }} keyboardShouldPersistTaps="handled">
-              <View style={s.mediaTypeRow}>
-                <TouchableOpacity style={[s.mediaTypeBtn, nuevoPostMediaType === "image" && s.mediaTypeBtnActive]} onPress={() => setNuevoPostMediaType("image")}>
-                  <Text style={[s.mediaTypeText, nuevoPostMediaType === "image" && s.mediaTypeTextActive]}>Imagen</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={[s.mediaTypeBtn, nuevoPostMediaType === "video" && s.mediaTypeBtnActive]} onPress={() => setNuevoPostMediaType("video")}>
-                  <Text style={[s.mediaTypeText, nuevoPostMediaType === "video" && s.mediaTypeTextActive]}>Video</Text>
-                </TouchableOpacity>
-              </View>
               <TouchableOpacity style={s.imagenPickerBtn} onPress={elegirMediaPost}>
-                {nuevoPostMediaUri
-                  ? <View style={s.imagenPreview}>
-                      <Image source={{ uri: nuevoPostMediaUri }} style={s.imagenPreview} />
-                      {nuevoPostMediaType === "video" && <View style={s.mediaLabel}><Text style={s.mediaLabelText}>🎬 Video seleccionado</Text></View>}
-                    </View>
+                {nuevoPostImagen
+                  ? nuevoPostEsVideo
+                    ? <View style={[s.imagenPreview, { backgroundColor: "#000", alignItems: "center", justifyContent: "center" }]}>
+                        <Text style={{ fontSize: 60 }}>🎬</Text>
+                        <Text style={{ color: "#aaa", marginTop: 8 }}>Video seleccionado</Text>
+                      </View>
+                    : <Image source={{ uri: nuevoPostImagen }} style={s.imagenPreview} />
                   : <View style={s.imagenPickerPlaceholder}>
-                      <Text style={{ fontSize: 48 }}>{nuevoPostMediaType === "image" ? "📸" : "🎥"}</Text>
-                      <Text style={s.imagenPickerText}>Toca para elegir {nuevoPostMediaType === "image" ? "una foto" : "un video"}</Text>
-                      <Text style={s.imagenPickerSub}>{nuevoPostMediaType === "image" ? "JPG · PNG" : "MP4 · MOV"}</Text>
+                      <Text style={{ fontSize: 48 }}>📸</Text>
+                      <Text style={s.imagenPickerText}>Toca para elegir</Text>
+                      <Text style={s.imagenPickerSub}>📷 Fotos · 🎬 Videos (máx. 60 seg)</Text>
                     </View>
                 }
               </TouchableOpacity>
+
               <Text style={s.label}>Categoría</Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16 }}>
                 {CATEGORIAS.map(t => (
@@ -1284,25 +1165,34 @@ export default function App() {
         <View style={s.editHeader}>
           <TouchableOpacity onPress={() => setNuevoPostStep(1)}><Text style={s.editCancel}>← Atrás</Text></TouchableOpacity>
           <View style={{ alignItems: "center" }}><Text style={s.editTitle}>¿Cómo publicas?</Text><Text style={s.editStep}>Paso 2 de 2</Text></View>
-          <TouchableOpacity onPress={publicarPost}><Text style={[s.editSave, { color: loading ? "#555" : "#E8185A" }]}>{loading ? "..." : "Publicar"}</Text></TouchableOpacity>
+          <TouchableOpacity onPress={publicarPost}>
+            <Text style={[s.editSave, { color: loading ? "#555" : "#E8185A" }]}>
+              {loading ? (uploadProgress || "...") : "Publicar"}
+            </Text>
+          </TouchableOpacity>
         </View>
+
+        {/* Barra de progreso de subida */}
+        {loading && uploadProgress ? (
+          <View style={s.uploadBar}>
+            <Text style={s.uploadBarText}>⏫ {uploadProgress}</Text>
+          </View>
+        ) : null}
+
         <ScrollView style={s.scroll} contentContainerStyle={{ padding: 16 }}>
           <View style={s.postPreview}>
-            {nuevoPostMediaType === "image" && nuevoPostMediaUri ? (
-              <Image source={{ uri: nuevoPostMediaUri }} style={s.postPreviewImg} resizeMode="cover" />
-            ) : nuevoPostMediaType === "video" && nuevoPostMediaUri ? (
-              <View style={[s.postPreviewImg, { backgroundColor: "#111", alignItems: "center", justifyContent: "center" }]}>
-                <Text style={{ fontSize: 36 }}>🎬</Text>
-                <Text style={{ color: "#fff", marginTop: 8, textAlign: "center" }}>Video listo para publicar</Text>
-              </View>
-            ) : (
-              <View style={[s.postPreviewImg, { backgroundColor: "#2a1a2e", alignItems: "center", justifyContent: "center" }]}><Text style={{ fontSize: 28 }}>📸</Text></View>
-            )}
+            {nuevoPostImagen
+              ? nuevoPostEsVideo
+                ? <View style={[s.postPreviewImg, { backgroundColor: "#000", alignItems: "center", justifyContent: "center" }]}><Text style={{ fontSize: 28 }}>🎬</Text></View>
+                : <Image source={{ uri: nuevoPostImagen }} style={s.postPreviewImg} resizeMode="cover" />
+              : <View style={[s.postPreviewImg, { backgroundColor: "#2a1a2e", alignItems: "center", justifyContent: "center" }]}><Text style={{ fontSize: 28 }}>📸</Text></View>
+            }
             <View style={{ flex: 1 }}>
-              <Text style={s.postPreviewTag}>{nuevoPostTag}</Text>
+              <Text style={s.postPreviewTag}>{nuevoPostTag} {nuevoPostEsVideo ? "· 🎬 Video" : "· 📷 Foto"}</Text>
               <Text style={s.postPreviewCaption} numberOfLines={2}>{nuevoPostCaption || "Sin descripción"}</Text>
             </View>
           </View>
+
           <Text style={s.tipoLabel}>Selecciona cómo publicar:</Text>
 
           <TouchableOpacity style={[s.tipoCard, nuevoPostTipo === "publico" && s.tipoCardActivePink]} onPress={() => setNuevoPostTipo("publico")}>
@@ -1346,7 +1236,7 @@ export default function App() {
           <TouchableOpacity
             style={[s.tipoCard, nuevoPostTipo === "pagina" && s.tipoCardActivePurple]}
             onPress={() => {
-              if (!perfil?.capa2Active) { Alert.alert("Capa 2 no activa", "Ve a tu Perfil y activa tu Página Exclusiva primero.", [{ text: "Entendido" }]); return; }
+              if (!perfil?.capa2Active) { Alert.alert("Capa 2 no activa", "Ve a tu Perfil y activa tu Página Exclusiva primero."); return; }
               setNuevoPostTipo("pagina");
             }}>
             <View style={s.tipoCardHead}>
@@ -1358,7 +1248,7 @@ export default function App() {
             {nuevoPostTipo === "pagina" && perfil?.capa2Active && (
               <View style={s.tipoDetail}>
                 <View style={s.capa2ContentNote}>
-                  <Text style={s.capa2ContentNoteText}>⚠️ Solo contenido sugerente/sexy. El contenido explícito viola las políticas de App Store y Play Store y está prohibido.</Text>
+                  <Text style={s.capa2ContentNoteText}>⚠️ Solo contenido sugerente/sexy. El contenido explícito viola las políticas de App Store y Play Store.</Text>
                 </View>
                 <Text style={[s.tipoDetailItem, { color: "#7F77DD", marginBottom: 10 }]}>¿Para qué suscriptores?</Text>
                 {TIERS.map(t => (
@@ -1393,8 +1283,15 @@ export default function App() {
           <TouchableWithoutFeedback onPress={Keyboard.dismiss}>
             <ScrollView style={s.scroll} contentContainerStyle={{ padding: 20 }} keyboardShouldPersistTaps="handled">
               <TouchableOpacity style={s.editAvatarWrap} onPress={elegirFotoPerfil}>
-                {perfil?.fotoPerfil ? <Image source={{ uri: perfil.fotoPerfil }} style={s.editAvatarImg} /> : <Text style={s.editAvatarEmoji}>{perfil?.emoji || "👤"}</Text>}
-                <View style={s.editAvatarOverlay}><Text style={{ color: "white", fontSize: 11, fontWeight: "700" }}>Cambiar foto</Text></View>
+                {perfil?.fotoPerfil
+                  ? <Image source={{ uri: perfil.fotoPerfil }} style={s.editAvatarImg} />
+                  : <Text style={s.editAvatarEmoji}>{perfil?.emoji || "👤"}</Text>
+                }
+                <View style={s.editAvatarOverlay}>
+                  <Text style={{ color: "white", fontSize: 11, fontWeight: "700" }}>
+                    {loading ? uploadProgress || "Subiendo..." : "Cambiar foto"}
+                  </Text>
+                </View>
               </TouchableOpacity>
               <Text style={s.label}>Nombre o apodo</Text>
               <TextInput style={s.input} value={editNombre} onChangeText={setEditNombre} placeholderTextColor="#666" placeholder="Tu nombre" />
@@ -1412,12 +1309,6 @@ export default function App() {
       </SafeAreaView>
     );
   }
-
-  const profilePosts = userPosts.filter(post => post.tipo !== "pagina");
-  const profileExclusives = userPosts.filter(post => post.tipo === "pagina");
-  const visiblePosts = feedTab === "siguiendo"
-    ? posts.filter(post => followedIds.includes(post.userId) || post.userId === user?.uid || post.tipo !== "pagina")
-    : posts;
 
   // ════════════════════════════════════════════════════════
   //  MAIN APP
@@ -1444,7 +1335,7 @@ export default function App() {
         <View style={{ flex: 1, backgroundColor: "#000" }} onLayout={e => setFeedHeight(e.nativeEvent.layout.height)}>
           {feedHeight > 0 && (
             <FlatList
-              data={visiblePosts.length > 0 ? visiblePosts : (feedTab === "siguiendo" ? [] : SAMPLE_FEED)}
+              data={posts.length > 0 ? posts : SAMPLE_FEED}
               keyExtractor={(item, index) => item.id || String(index)}
               renderItem={renderFeedItem}
               pagingEnabled
@@ -1457,61 +1348,17 @@ export default function App() {
 
       {activeNav === "explore" && (
         <ScrollView style={s.scroll}>
-          <View style={{ padding: 14 }}>
-            <TextInput
-              style={s.searchInput}
-              placeholder="🔍 Buscar perfiles..."
-              placeholderTextColor="#777"
-              value={searchText}
-              onChangeText={buscarCreadoras}
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
+          <View style={{ padding: 14 }}><View style={s.searchBar}><Text style={s.searchText}>🔍 Buscar creadoras...</Text></View></View>
+          <Text style={s.sectionTitle}>🔥 Tendencias</Text>
+          <View style={s.exploreGrid}>
+            {EXPLORE.map((c, i) => (
+              <View key={i} style={s.exploreCard}>
+                <View style={s.exploreImg}><Text style={{ fontSize: 48 }}>{c.emoji}</Text></View>
+                <View style={{ padding: 10 }}><Text style={s.exploreName}>{c.name}</Text><Text style={s.exploreSubs}>{c.subs} seguidores · {c.tag}</Text></View>
+                <TouchableOpacity style={s.followBtn}><Text style={s.followBtnText}>Seguir</Text></TouchableOpacity>
+              </View>
+            ))}
           </View>
-          <Text style={s.sectionTitle}>{searchResults.length > 0 ? "Resultados" : "🔥 Tendencias"}</Text>
-          {searchResults.length > 0 ? (
-            <View style={s.exploreGrid}>
-              {searchResults.map((c) => (
-                <TouchableOpacity key={c.uid} style={s.exploreCard} onPress={() => verPerfilCreador(c)}>
-                  <View style={s.exploreImg}><Text style={{ fontSize: 48 }}>{c.emoji || "✨"}</Text></View>
-                  <View style={{ padding: 10, flex: 1 }}><Text style={s.exploreName}>{c.nombre}</Text><Text style={s.exploreSubs}>{c.seguidores || 0} seguidores · {c.sector || c.userType || "Usuario"}</Text></View>
-                  <TouchableOpacity style={[s.followBtn, c.isFollowing && s.followBtnActive]} onPress={() => toggleFollow(c)}>
-                    <Text style={[s.followBtnText, c.isFollowing && s.followBtnTextActive]}>{c.isFollowing ? "Siguiendo" : "Seguir"}</Text>
-                  </TouchableOpacity>
-                </TouchableOpacity>
-              ))}
-            </View>
-          ) : (
-            <View style={s.exploreGrid}>
-              {EXPLORE.map((c, i) => (
-                <View key={i} style={s.exploreCard}>
-                  <View style={s.exploreImg}><Text style={{ fontSize: 48 }}>{c.emoji}</Text></View>
-                  <View style={{ padding: 10 }}><Text style={s.exploreName}>{c.name}</Text><Text style={s.exploreSubs}>{c.subs} seguidores · {c.tag}</Text></View>
-                  <TouchableOpacity style={s.followBtn}><Text style={s.followBtnText}>Seguir</Text></TouchableOpacity>
-                </View>
-              ))}
-            </View>
-          )}
-          <View style={{ height: 90 }} />
-        </ScrollView>
-      )}
-
-      {activeNav === "alerts" && (
-        <ScrollView style={s.scroll} contentContainerStyle={{ padding: 16 }}>
-          <Text style={s.sectionTitle}>Alertas</Text>
-          {notifications.length > 0 ? (
-            notifications.map(item => (
-              <TouchableOpacity key={item.id} style={[s.notificationCard, item.read && s.notificationCardRead]} onPress={() => marcarNotificacionLeida(item.id)}>
-                <View style={s.notificationHead}>
-                  <Text style={s.notificationTitle}>{item.title}</Text>
-                  <Text style={s.notificationTime}>{item.time}</Text>
-                </View>
-                <Text style={s.notificationBody}>{item.body}</Text>
-              </TouchableOpacity>
-            ))
-          ) : (
-            <Text style={s.profileEmpty}>No tienes alertas nuevas.</Text>
-          )}
           <View style={{ height: 90 }} />
         </ScrollView>
       )}
@@ -1520,7 +1367,10 @@ export default function App() {
         <ScrollView style={s.scroll}>
           <View style={s.profileHero} />
           <TouchableOpacity style={s.profileAvatarWrap} onPress={elegirFotoPerfil}>
-            {perfil?.fotoPerfil ? <Image source={{ uri: perfil.fotoPerfil }} style={s.profileAvatarImg} /> : <Text style={s.profileAvatarEmoji}>{perfil?.emoji || "👤"}</Text>}
+            {perfil?.fotoPerfil
+              ? <Image source={{ uri: perfil.fotoPerfil }} style={s.profileAvatarImg} />
+              : <Text style={s.profileAvatarEmoji}>{perfil?.emoji || "👤"}</Text>
+            }
           </TouchableOpacity>
           <View style={s.profileBody}>
             <Text style={s.profileName}>
@@ -1537,16 +1387,89 @@ export default function App() {
               <View style={s.stat}><Text style={s.statNum}>{perfil?.posts     || 0}</Text><Text style={s.statLabel}>Posts</Text></View>
               <View style={s.stat}><Text style={s.statNum}>${perfil?.ganado   || 0}</Text><Text style={s.statLabel}>Ganado</Text></View>
             </View>
-            <View style={s.walletCard}>
-              <Text style={s.walletLabel}>Saldo actual</Text>
-              <Text style={s.walletValue}>{wallet || perfil?.coins || 0} coins</Text>
-            </View>
-            <View style={{ flexDirection: "row", gap: 10, marginTop: 12 }}>
-              <TouchableOpacity style={[s.btnPrimary, { flex: 1 }]} onPress={abrirEdicion}>
+
+            {creatorReviewSummary.totalCount > 0 && (
+              <View style={s.reviewSummary}>
+                <Text style={s.reviewSummaryTitle}>📦 Estado de publicaciones</Text>
+                <View style={s.reviewSummaryGrid}>
+                  <View style={s.reviewSummaryPill}>
+                    <Text style={s.reviewSummaryNum}>{creatorReviewSummary.approvedCount}</Text>
+                    <Text style={s.reviewSummaryLabel}>Aprobados</Text>
+                  </View>
+                  <View style={[s.reviewSummaryPill, s.reviewSummaryPillPending]}>
+                    <Text style={s.reviewSummaryNum}>{creatorReviewSummary.pendingCount}</Text>
+                    <Text style={s.reviewSummaryLabel}>Pendientes</Text>
+                  </View>
+                </View>
+                {creatorReviewSummary.pendingCount > 0 && (
+                  <Text style={s.reviewSummaryNote}>Tienes {creatorReviewSummary.pendingCount} publicación(es) en revisión. Se mostrará cuando el equipo la apruebe.</Text>
+                )}
+              </View>
+            )}
+
+            {moderationQueue.length > 0 && (
+              <View style={s.creatorPostsPanel}>
+                <Text style={s.creatorPostsTitle}>⏳ Publicaciones pendientes</Text>
+                {moderationQueue.map(post => (
+                  <View key={post.id || `${post.userId}-${post.creadoEn}`} style={s.creatorPostRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={s.creatorPostCaption} numberOfLines={2}>{post.caption || "Sin descripción"}</Text>
+                      <Text style={s.creatorPostMeta}>{post.tipo === "pagina" ? "Página exclusiva" : post.tipo === "marca" ? "Marca / patrocinado" : "Público"}</Text>
+                    </View>
+                    <View style={s.creatorActionGroup}>
+                      <TouchableOpacity style={s.creatorActionApprove} onPress={() => aprobarPublicacionPendiente(post.id)}>
+                        <Text style={s.creatorActionText}>Aprobar</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity style={s.creatorActionReject} onPress={() => rechazarPublicacionPendiente(post.id)}>
+                        <Text style={s.creatorActionText}>Rechazar</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )}
+
+            {creatorPosts.length > 0 && (
+              <View style={s.creatorPostsPanel}>
+                <Text style={s.creatorPostsTitle}>🧾 Mis publicaciones</Text>
+                <View style={s.reviewFilterRow}>
+                  {['all', 'pending', 'published', 'rejected'].map(filter => (
+                    <TouchableOpacity
+                      key={filter}
+                      style={[s.reviewFilterChip, reviewFilter === filter && s.reviewFilterChipActive]}
+                      onPress={() => setReviewFilter(filter)}
+                    >
+                      <Text style={[s.reviewFilterText, reviewFilter === filter && s.reviewFilterTextActive]}>
+                        {filter === 'all' ? 'Todas' : filter === 'pending' ? 'Pendientes' : filter === 'published' ? 'Aprobadas' : 'Rechazadas'}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+                {filteredCreatorPosts.length === 0 && (
+                  <Text style={s.creatorEmptyText}>No hay publicaciones en este estado.</Text>
+                )}
+                {filteredCreatorPosts.map(post => {
+                  const postStatusKey = getPostStatusKey(post);
+                  const statusText = getReviewLabel(post);
+                  const statusStyle = postStatusKey === "pending" ? s.creatorPostStatusPending : postStatusKey === "rejected" ? s.creatorPostStatusRejected : s.creatorPostStatusPublished;
+                  return (
+                    <View key={post.id || `${post.userId}-${post.creadoEn}`} style={s.creatorPostRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={s.creatorPostCaption} numberOfLines={2}>{post.caption || "Sin descripción"}</Text>
+                        <Text style={s.creatorPostMeta}>{post.tipo === "pagina" ? "Página exclusiva" : post.tipo === "marca" ? "Marca / patrocinado" : "Público"}</Text>
+                      </View>
+                      <View style={[s.creatorPostStatus, statusStyle]}>
+                        <Text style={s.creatorPostStatusText}>{statusText}</Text>
+                      </View>
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+
+            <View style={s.profileActions}>
+              <TouchableOpacity style={s.btnPrimary} onPress={abrirEdicion}>
                 <Text style={s.btnPrimaryText}>✏️ Editar perfil</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[s.btnOutline, { flex: 1, borderColor: "#E8185A" }]} onPress={abrirCheckoutCoins}>
-                <Text style={[s.btnOutlineText, { color: "#E8185A" }]}>Recargar coins</Text>
               </TouchableOpacity>
             </View>
             {perfil?.userType !== "Marca" && !perfil?.capa2Active && (
@@ -1565,276 +1488,13 @@ export default function App() {
             )}
             {perfil?.link
               ? <View style={s.profileLink}><Text style={s.profileLinkText}>🔗 {perfil.link}</Text></View>
-              : <TouchableOpacity style={s.profileLinkEmpty} onPress={abrirEdicion}><Text style={s.profileLinkEmptyText}>+ Agrega tu link de contenido exclusivo</Text></TouchableOpacity>
+              : <TouchableOpacity style={s.profileLinkEmpty} onPress={abrirEdicion}>
+                  <Text style={s.profileLinkEmptyText}>+ Agrega tu link de contenido exclusivo</Text>
+                </TouchableOpacity>
             }
-            <View style={[s.profileTabs, { flexWrap: "wrap" }]}> 
-              <TouchableOpacity style={[s.profileTab, profileTab === "posts" && s.profileTabActive]} onPress={() => setProfileTab("posts")}> 
-                <Text style={[s.profileTabText, profileTab === "posts" && s.profileTabTextActive]}>Posts</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[s.profileTab, profileTab === "exclusivos" && s.profileTabActive]} onPress={() => setProfileTab("exclusivos")}> 
-                <Text style={[s.profileTabText, profileTab === "exclusivos" && s.profileTabTextActive]}>Exclusivos</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[s.profileTab, profileTab === "seguidores" && s.profileTabActive]} onPress={() => setProfileTab("seguidores")}> 
-                <Text style={[s.profileTabText, profileTab === "seguidores" && s.profileTabTextActive]}>Seguidores</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[s.profileTab, profileTab === "siguiendo" && s.profileTabActive]} onPress={() => setProfileTab("siguiendo")}> 
-                <Text style={[s.profileTabText, profileTab === "siguiendo" && s.profileTabTextActive]}>Siguiendo</Text>
-              </TouchableOpacity>
-            </View>
-            <View style={{ marginTop: 18 }}>
-              <Text style={s.sectionTitle}>{profileTab === "posts" ? "Tus posts" : profileTab === "exclusivos" ? "Exclusivos" : profileTab === "seguidores" ? "Quién te sigue" : "A quién sigues"}</Text>
-              {profileTab === "posts" ? (
-                profilePosts.length > 0 ? (
-                  <View style={s.profileGrid}>
-                    {profilePosts.slice(0, 6).map(post => (
-                      <TouchableOpacity key={post.id} style={s.profileGridItem} onPress={() => openPostDetail(post)} activeOpacity={0.85}>
-                        {post.mediaType === "video" ? (
-                          <View style={[s.profileGridImage, { backgroundColor: "#111", alignItems: "center", justifyContent: "center" }]}>
-                            <Text style={{ fontSize: 24 }}>🎬</Text>
-                          </View>
-                        ) : post.imagen ? (
-                          <Image source={{ uri: post.imagen }} style={s.profileGridImage} resizeMode="cover" />
-                        ) : (
-                          <View style={s.profileGridPlaceholder}><Text style={{ fontSize: 24 }}>{post.userEmoji || "🖼️"}</Text></View>
-                        )}
-                        <Text style={s.profileGridCaption} numberOfLines={2}>{post.caption || "Sin descripción"}</Text>
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                ) : (
-                  <Text style={s.profileEmpty}>Aún no tienes posts públicos.</Text>
-                )
-              ) : profileTab === "exclusivos" ? (
-                perfil?.capa2Active ? (
-                  profileExclusives.length > 0 ? (
-                    <View style={s.profileGrid}>
-                      {profileExclusives.slice(0, 6).map(post => (
-                        <TouchableOpacity key={post.id} style={s.profileGridItem} onPress={() => openPostDetail(post)} activeOpacity={0.85}>
-                          {post.mediaType === "video" ? (
-                            <View style={[s.profileGridImage, { backgroundColor: "#111", alignItems: "center", justifyContent: "center" }]}>
-                              <Text style={{ fontSize: 24 }}>🎬</Text>
-                            </View>
-                          ) : post.imagen ? (
-                            <Image source={{ uri: post.imagen }} style={s.profileGridImage} resizeMode="cover" />
-                          ) : (
-                            <View style={s.profileGridPlaceholder}><Text style={{ fontSize: 24 }}>{post.userEmoji || "🖼️"}</Text></View>
-                          )}
-                          <Text style={s.profileGridCaption} numberOfLines={2}>{post.caption || "Sin descripción"}</Text>
-                        </TouchableOpacity>
-                      ))}
-                    </View>
-                  ) : (
-                    <Text style={s.profileEmpty}>Aún no tienes exclusivas publicadas.</Text>
-                  )
-                ) : (
-                  <Text style={s.profileEmpty}>Activa tu Página Exclusiva para publicar contenido privado.</Text>
-                )
-              ) : profileTab === "seguidores" ? (
-                profileFollowers.length > 0 ? (
-                  <View>
-                    {profileFollowers.map(person => (
-                      <View key={person.uid} style={{ paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: "#1f1f1f" }}>
-                        <Text style={{ color: "#F5F0EB", fontWeight: "700" }}>{person.nombre || person.email || "Usuario"}</Text>
-                        <Text style={{ color: "#888", fontSize: 12, marginTop: 2 }}>{person.userType || "Usuario"}</Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : (
-                  <Text style={s.profileEmpty}>Nadie te sigue todavía.</Text>
-                )
-              ) : (
-                profileFollowing.length > 0 ? (
-                  <View>
-                    {profileFollowing.map(person => (
-                      <View key={person.uid} style={{ paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: "#1f1f1f" }}>
-                        <Text style={{ color: "#F5F0EB", fontWeight: "700" }}>{person.nombre || person.email || "Usuario"}</Text>
-                        <Text style={{ color: "#888", fontSize: 12, marginTop: 2 }}>{person.userType || "Usuario"}</Text>
-                      </View>
-                    ))}
-                  </View>
-                ) : (
-                  <Text style={s.profileEmpty}>Aún no sigues a nadie.</Text>
-                )
-              )}
-            </View>
           </View>
           <View style={{ height: 90 }} />
         </ScrollView>
-      )}
-
-      {activeNav === "publicProfile" && publicProfile && (
-        <ScrollView style={s.scroll}>
-          <TouchableOpacity style={{ padding: 14 }} onPress={() => setActiveNav("explore")}>
-            <Text style={{ color: "#E8185A", fontWeight: "700" }}>← Volver</Text>
-          </TouchableOpacity>
-          <View style={s.profileHero} />
-          <View style={s.profileBody}>
-            <View style={[s.profileAvatarWrap, { alignSelf: "center" }]}> 
-              {publicProfile.fotoPerfil ? <Image source={{ uri: publicProfile.fotoPerfil }} style={s.profileAvatarImg} /> : <Text style={s.profileAvatarEmoji}>{publicProfile.emoji || "👤"}</Text>}
-            </View>
-            <Text style={s.profileName}>
-              {publicProfile.userType === "Marca" ? (publicProfile.nombreMarca || publicProfile.nombre) : (publicProfile.nombre || "Perfil")}{" "}
-              <Text style={s.verified}>{publicProfile.userType === "Marca" ? "🏷️" : "✦"}</Text>
-            </Text>
-            <Text style={s.profileHandle}>@{publicProfile.nombre?.toLowerCase().replace(/ /g, "") || "usuario"} · {publicProfile.userType || "Usuario"}</Text>
-            {publicProfile.userType === "Marca" && publicProfile.sector && <Text style={s.profileSector}>Sector: {publicProfile.sector}</Text>}
-            {publicProfile.bio ? <Text style={s.profileBio}>{publicProfile.bio}</Text> : <Text style={s.profileBioEmpty}>Sin biografía pública.</Text>}
-            <View style={s.profileStats}>
-              <View style={s.stat}><Text style={s.statNum}>{publicProfile.seguidores || 0}</Text><Text style={s.statLabel}>Seguidores</Text></View>
-              <View style={s.stat}><Text style={s.statNum}>{publicProfile.siguiendo  || 0}</Text><Text style={s.statLabel}>Siguiendo</Text></View>
-              <View style={s.stat}><Text style={s.statNum}>{publicProfile.posts     || 0}</Text><Text style={s.statLabel}>Posts</Text></View>
-              <View style={s.stat}><Text style={s.statNum}>${publicProfile.ganado   || 0}</Text><Text style={s.statLabel}>Ganado</Text></View>
-            </View>
-            <TouchableOpacity style={[s.btnPrimary, { marginTop: 14 }]} onPress={() => toggleFollow({ uid: publicProfile.uid })}>
-              <Text style={s.btnPrimaryText}>{followedIds.includes(publicProfile.uid) ? "Siguiendo" : "Seguir"}</Text>
-            </TouchableOpacity>
-            <View style={s.profileTabs}>
-              <TouchableOpacity style={[s.profileTab, publicProfileTab === "posts" && s.profileTabActive]} onPress={() => setPublicProfileTab("posts")}> 
-                <Text style={[s.profileTabText, publicProfileTab === "posts" && s.profileTabTextActive]}>Posts</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[s.profileTab, publicProfileTab === "exclusivos" && s.profileTabActive]} onPress={() => setPublicProfileTab("exclusivos")}> 
-                <Text style={[s.profileTabText, publicProfileTab === "exclusivos" && s.profileTabTextActive]}>Exclusivos</Text>
-              </TouchableOpacity>
-            </View>
-            <View style={{ marginTop: 18 }}>
-              <Text style={s.sectionTitle}>{publicProfileTab === "posts" ? "Publicaciones" : "Exclusivos"}</Text>
-              {(publicProfileTab === "posts" ? publicProfilePosts.filter(p => p.tipo !== "pagina") : publicProfilePosts.filter(p => p.tipo === "pagina" && (subscribedCreators.includes(publicProfile.uid) || p.userId === user?.uid))).length > 0 ? (
-                <View style={s.profileGrid}>
-                  {(publicProfileTab === "posts" ? publicProfilePosts.filter(p => p.tipo !== "pagina") : publicProfilePosts.filter(p => p.tipo === "pagina" && (subscribedCreators.includes(publicProfile.uid) || p.userId === user?.uid))).map(post => (
-                    <TouchableOpacity key={post.id} style={s.profileGridItem} onPress={() => openPostDetail(post)} activeOpacity={0.8}>
-                      {post.mediaType === "video" ? (
-                        <View style={[s.profileGridImage, { backgroundColor: "#111", alignItems: "center", justifyContent: "center" }]}> 
-                          <Text style={{ fontSize: 24 }}>🎬</Text>
-                        </View>
-                      ) : post.imagen ? (
-                        <Image source={{ uri: post.imagen }} style={s.profileGridImage} resizeMode="cover" />
-                      ) : (
-                        <View style={s.profileGridPlaceholder}><Text style={{ fontSize: 24 }}>{publicProfile.emoji || "🖼️"}</Text></View>
-                      )}
-                      <Text style={s.profileGridCaption} numberOfLines={2}>{post.caption || "Sin descripción"}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              ) : (
-                <Text style={s.profileEmpty}>{publicProfileTab === "posts" ? "No hay publicaciones públicas." : "Contenido exclusivo cerrado."}</Text>
-              )}
-            </View>
-          </View>
-          <View style={{ height: 90 }} />
-        </ScrollView>
-      )}
-
-      {selectedPost && (
-        <View style={s.postDetailOverlay}>
-          <View style={s.postDetailCard}>
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.postDetailScroll}>
-              <View style={s.postDetailHeader}>
-                <Text style={s.postDetailTitle}>{selectedPost.userName}</Text>
-                <TouchableOpacity onPress={closePostDetail}>
-                  <Text style={s.postDetailCloseText}>Cerrar</Text>
-                </TouchableOpacity>
-              </View>
-              {selectedPost.mediaType === "video" ? (
-                <Video
-                  source={{ uri: selectedPost.mediaUrl || selectedPost.imagen }}
-                  useNativeControls
-                  shouldPlay={false}
-                  isLooping
-                  resizeMode="contain"
-                  style={s.postDetailMedia}
-                />
-              ) : selectedPost.imagen ? (
-                <Image source={{ uri: selectedPost.imagen }} style={s.postDetailMedia} resizeMode="cover" />
-              ) : (
-                <View style={s.postDetailMediaPlaceholder}><Text style={s.postDetailMediaEmoji}>{selectedPost.userEmoji || "🖼️"}</Text></View>
-              )}
-              <Text style={s.postDetailCaption}>{selectedPost.caption || "Sin descripción"}</Text>
-              <View style={s.postDetailMeta}>
-                {selectedPost.tag ? <Text style={s.postDetailMetaText}>#{selectedPost.tag.toLowerCase().replace(/\s/g, "")}</Text> : null}
-                <Text style={s.postDetailMetaText}>{fmtN(selectedPost.likes || 0)} likes · {selectedPost.comments || 0} comentarios</Text>
-              </View>
-              <View style={s.postDetailActions}>
-                <TouchableOpacity style={s.postDetailActionBtn} onPress={() => toggleLike(selectedPost.id)}>
-                  <Text style={s.postDetailActionText}>{selectedPost.liked ? "💔" : "❤️"} Me gusta</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={s.postDetailActionBtn} onPress={() => { setActiveCommentPostId(selectedPost.id); cargarComentarios(selectedPost.id); }}>
-                  <Text style={s.postDetailActionText}>💬 Comentarios</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={s.postDetailActionBtn} onPress={() => enviarRegalo(selectedPost)}>
-                  <Text style={s.postDetailActionText}>🪙 Regalar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity style={s.postDetailActionBtn} onPress={() => compartirPost(selectedPost)}>
-                  <Text style={s.postDetailActionText}>↗️ Compartir</Text>
-                </TouchableOpacity>
-              </View>
-            </ScrollView>
-          </View>
-        </View>
-      )}
-
-      {activeCommentPostId && (
-        <View style={s.commentSheet}>
-          <View style={s.commentSheetHeader}>
-            <Text style={s.commentSheetTitle}>💬 Comentarios</Text>
-            <TouchableOpacity onPress={() => setActiveCommentPostId(null)}>
-              <Text style={s.commentSheetClose}>Cerrar</Text>
-            </TouchableOpacity>
-          </View>
-          <FlatList
-            data={commentsByPost[activeCommentPostId] || []}
-            keyExtractor={(item) => item.id}
-            style={{ maxHeight: 220 }}
-            renderItem={({ item }) => (
-              <View style={s.commentItem}>
-                <Text style={s.commentAuthor}>{item.userName}</Text>
-                <Text style={s.commentText}>{item.text}</Text>
-              </View>
-            )}
-            ListEmptyComponent={<Text style={s.commentEmpty}>Sé el primero en comentar.</Text>}
-          />
-          <View style={s.commentInputRow}>
-            <TextInput
-              style={s.commentInput}
-              placeholder="Escribe un comentario..."
-              placeholderTextColor="#777"
-              value={commentDraft}
-              onChangeText={setCommentDraft}
-            />
-            <TouchableOpacity style={s.commentSendBtn} onPress={() => agregarComentario(activeCommentPostId)}>
-              <Text style={s.commentSendText}>Enviar</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-      )}
-
-      {showExclusivePlans && (
-        <View style={s.premiumOverlay}>
-          <View style={s.premiumCard}>
-            <Text style={s.premiumTitle}>🔒 Acceso premium</Text>
-            <Text style={s.premiumSubtitle}>{exclusivePlansCreator || "Esta creadora"}</Text>
-            <Text style={s.premiumText}>Contenido exclusivo, más sugerente y artístico, sin pornografía explícita. Los planes se gestionan en una web segura de nuestro dominio.</Text>
-            <View style={s.planList}>
-              <TouchableOpacity style={s.planOption} onPress={() => abrirCheckoutExclusivo("weekly")}>
-                <Text style={s.planLabel}>📅 Semanal · $99 MXN</Text>
-                <Text style={s.planDesc}>Acceso por 7 días</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={s.planOption} onPress={() => abrirCheckoutExclusivo("monthly")}>
-                <Text style={s.planLabel}>💎 Mensual · $249 MXN</Text>
-                <Text style={s.planDesc}>Acceso completo por 30 días</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={s.planOption} onPress={() => abrirCheckoutExclusivo("ppv")}>
-                <Text style={s.planLabel}>🎟️ PPV · Precio libre</Text>
-                <Text style={s.planDesc}>Compra de contenido individual</Text>
-              </TouchableOpacity>
-            </View>
-            <TouchableOpacity style={s.premiumPrimaryBtn} onPress={() => abrirCheckoutExclusivo("monthly")}>
-              <Text style={s.premiumPrimaryText}>Continuar al pago</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={s.premiumSecondaryBtn} onPress={() => setShowExclusivePlans(false)}>
-              <Text style={s.premiumSecondaryText}>Cerrar</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
       )}
 
       <View style={s.bottomNav}>
@@ -1847,8 +1507,8 @@ export default function App() {
         <TouchableOpacity style={s.navPostBtn} onPress={() => setShowNuevoPost(true)}>
           <Text style={s.navPostText}>＋</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={s.navItem} onPress={() => setActiveNav("alerts")}> 
-          <Text style={s.navIcon}>🔔</Text><Text style={[s.navLabel, activeNav === "alerts" && s.navActive]}>Alertas</Text>
+        <TouchableOpacity style={s.navItem}>
+          <Text style={s.navIcon}>🔔</Text><Text style={s.navLabel}>Alertas</Text>
         </TouchableOpacity>
         <TouchableOpacity style={s.navItem} onPress={() => setActiveNav("profile")}>
           <Text style={s.navIcon}>👤</Text><Text style={[s.navLabel, activeNav === "profile" && s.navActive]}>Perfil</Text>
@@ -1864,11 +1524,7 @@ const s = StyleSheet.create({
 
   // Splash
   splash:        { flexGrow: 1, alignItems: "center", justifyContent: "center", padding: 28, paddingTop: 40, paddingBottom: 40 },
-  splashLogo:    { fontSize: 44, fontWeight: "900", letterSpacing: -1.5, marginTop: 12 },
-  splashLogoG:   { color: "#E8185A" },
-  splashLogoF:   { color: "#F5A623", fontStyle: "italic" },
-  splashTagline: { fontSize: 15, color: "#888", fontStyle: "italic", marginTop: 6, marginBottom: 4, textAlign: "center" },
-  splashArc:     { fontSize: 12, color: "#555", letterSpacing: 0.5, marginBottom: 36, textAlign: "center" },
+  splashLogoImg: { width: 260, height: 364, alignSelf: "center", marginBottom: 20 },
   splashFeats:   { width: "100%", marginBottom: 32 },
   feat:          { flexDirection: "row", alignItems: "flex-start", gap: 14, marginBottom: 18 },
   featIcon:      { width: 40, height: 40, borderRadius: 12, backgroundColor: "rgba(232,24,90,0.12)", alignItems: "center", justifyContent: "center", flexShrink: 0 },
@@ -1877,23 +1533,21 @@ const s = StyleSheet.create({
   featTitle:     { fontSize: 15, fontWeight: "600", color: "#F5F0EB", marginBottom: 2 },
   featSub:       { fontSize: 13, color: "#666" },
   splashTerms:   { fontSize: 11, color: "#444", textAlign: "center", marginTop: 16, lineHeight: 18 },
-  splashLogoImg: { width: 260, height: 364, alignSelf: "center", marginBottom: 20 },
-  authLogoImg:   { width: 130, height: 182, alignSelf: "center", marginBottom: 20  },
+
+  // Auth
+  authLogoImg:  { width: 140, height: 196, alignSelf: "center", marginBottom: 8 },
+  authScroll:   { flexGrow: 1, padding: 24, paddingTop: 50 },
+  authBack:     { marginBottom: 24 },
+  authBackText: { color: "#666", fontSize: 15 },
+  authTitle:    { fontSize: 22, fontWeight: "600", color: "#F5F0EB", textAlign: "center", marginBottom: 28 },
+  authSwitch:   { color: "#E8185A", textAlign: "center", marginTop: 20, fontSize: 14 },
+  recuperar:    { color: "#888", textAlign: "center", marginTop: 12, fontSize: 13 },
 
   // Botones
   btnPrimary:     { width: "100%", backgroundColor: "#E8185A", borderRadius: 16, padding: 16, alignItems: "center", marginBottom: 12 },
   btnPrimaryText: { color: "white", fontSize: 16, fontWeight: "700" },
   btnOutline:     { width: "100%", borderWidth: 1, borderColor: "#2A2A2A", borderRadius: 16, padding: 16, alignItems: "center", marginBottom: 20 },
   btnOutlineText: { color: "#F5F0EB", fontSize: 16 },
-
-  // Auth
-  authScroll:   { flexGrow: 1, padding: 24, paddingTop: 50 },
-  authBack:     { marginBottom: 24 },
-  authBackText: { color: "#666", fontSize: 15 },
-  authLogo:     { fontSize: 36, fontWeight: "900", textAlign: "center", marginBottom: 8 },
-  authTitle:    { fontSize: 22, fontWeight: "600", color: "#F5F0EB", textAlign: "center", marginBottom: 28 },
-  authSwitch:   { color: "#E8185A", textAlign: "center", marginTop: 20, fontSize: 14 },
-  recuperar:    { color: "#888", textAlign: "center", marginTop: 12, fontSize: 13 },
 
   // Tipo usuario
   userTypeRow:           { flexDirection: "row", gap: 10, marginBottom: 20 },
@@ -1913,7 +1567,7 @@ const s = StyleSheet.create({
   sectorChipText:      { fontSize: 11, color: "#666", marginTop: 4, textAlign: "center" },
   sectorChipTextActive:{ color: "#F5A623", fontWeight: "600" },
 
-  // Password
+  // Password hints
   passHints:  { backgroundColor: "#1A1A1A", borderRadius: 10, padding: 12, marginBottom: 14, gap: 6 },
   passHint:   { fontSize: 12, color: "#555" },
   passHintOk: { color: "#4CAF50" },
@@ -1934,28 +1588,22 @@ const s = StyleSheet.create({
   editAvatarEmoji:   { fontSize: 40 },
   editAvatarOverlay: { position: "absolute", bottom: 0, left: 0, right: 0, backgroundColor: "rgba(0,0,0,0.5)", padding: 4, alignItems: "center" },
 
-  // Nuevo post paso 1
+  // Upload progress
+  uploadBar:     { backgroundColor: "rgba(232,24,90,0.15)", padding: 8, alignItems: "center", borderBottomWidth: 1, borderBottomColor: "rgba(232,24,90,0.2)" },
+  uploadBarText: { color: "#E8185A", fontSize: 13, fontWeight: "600" },
+
+  // Nuevo post
   imagenPickerBtn:         { width: "100%", aspectRatio: 4/5, borderRadius: 16, overflow: "hidden", marginBottom: 12, borderWidth: 1, borderColor: "#2A2A2A" },
   imagenPreview:           { width: "100%", height: "100%" },
   imagenPickerPlaceholder: { flex: 1, backgroundColor: "#1A1A1A", alignItems: "center", justifyContent: "center", gap: 8 },
   imagenPickerText:        { color: "#666", fontSize: 14 },
   imagenPickerSub:         { color: "#444", fontSize: 11 },
-  videoNote:               { backgroundColor: "#1A1A1A", borderRadius: 10, padding: 10, marginBottom: 16, alignItems: "center" },
-  videoNoteText:           { color: "#555", fontSize: 12 },
-  mediaLabel:              { position: "absolute", bottom: 10, left: 10, backgroundColor: "rgba(0,0,0,0.55)", borderRadius: 12, paddingHorizontal: 10, paddingVertical: 6 },
-  mediaLabelText:          { color: "#fff", fontSize: 12, fontWeight: "700" },
-  notificationCard:        { backgroundColor: "#131313", borderRadius: 16, padding: 16, marginBottom: 12, borderWidth: 1, borderColor: "#1f1f1f" },
-  notificationCardRead:    { opacity: 0.6 },
-  notificationHead:        { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 8 },
-  notificationTitle:       { color: "#F5F0EB", fontSize: 15, fontWeight: "700", flex: 1, marginRight: 10 },
-  notificationTime:        { color: "#888", fontSize: 12 },
-  notificationBody:        { color: "#ccc", fontSize: 13, lineHeight: 18 },
   tagBtn:                  { borderWidth: 1, borderColor: "#2A2A2A", borderRadius: 20, paddingHorizontal: 14, paddingVertical: 7, marginRight: 8 },
   tagBtnActive:            { borderColor: "#E8185A", backgroundColor: "rgba(232,24,90,0.1)" },
   tagBtnText:              { color: "#888", fontSize: 13 },
   tagBtnTextActive:        { color: "#E8185A" },
 
-  // Nuevo post paso 2
+  // Paso 2
   postPreview:        { flexDirection: "row", gap: 12, backgroundColor: "#1A1A1A", borderRadius: 12, padding: 12, marginBottom: 16, alignItems: "center" },
   postPreviewImg:     { width: 56, height: 70, borderRadius: 8 },
   postPreviewTag:     { fontSize: 11, color: "#E8185A", fontWeight: "600", marginBottom: 4 },
@@ -1987,12 +1635,14 @@ const s = StyleSheet.create({
   capa2ContentNoteText: { fontSize: 11, color: "#aaa", lineHeight: 17 },
 
   // Top bar
-  topbar:   { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 14, borderBottomWidth: 1, borderBottomColor: "#2A2A2A" },
-  logo:     { fontSize: 22, fontWeight: "900" },
-  topIcons: { flexDirection: "row", gap: 16 },
-  iconBtn:  { padding: 4 },
-  iconText: { fontSize: 22 },
-  scroll:   { flex: 1 },
+  topbar:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 14, borderBottomWidth: 1, borderBottomColor: "#2A2A2A" },
+  logo:       { fontSize: 22, fontWeight: "900" },
+  splashLogoG:{ color: "#E8185A" },
+  splashLogoF:{ color: "#F5A623", fontStyle: "italic" },
+  topIcons:   { flexDirection: "row", gap: 16 },
+  iconBtn:    { padding: 4 },
+  iconText:   { fontSize: 22 },
+  scroll:     { flex: 1 },
 
   // Feed tabs
   feedTabs:     { flexDirection: "row", borderBottomWidth: 1, borderBottomColor: "#1a1a1a" },
@@ -2022,27 +1672,15 @@ const s = StyleSheet.create({
   tikActionCount:   { fontSize: 11, color: "#fff", textAlign: "center" },
   tikCreatorPfp:    { width: 38, height: 38, borderRadius: 19, backgroundColor: "#1a1a1a", alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: "#fff", overflow: "hidden" },
   tikCreatorPfpImg: { width: 38, height: 38, borderRadius: 19 },
+  playBtn:          { position: "absolute", backgroundColor: "rgba(0,0,0,0.5)", borderRadius: 40, padding: 12 },
 
   // Reaction picker
-  reactionBar: {
-    position: "absolute",
-    right: 58,
-    bottom: 280,
-    flexDirection: "row",
-    backgroundColor: "rgba(12,12,12,0.97)",
-    borderRadius: 32,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    gap: 6,
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.1)",
-    elevation: 16,
-  },
+  reactionBar:          { position: "absolute", right: 58, bottom: 280, flexDirection: "row", backgroundColor: "rgba(12,12,12,0.97)", borderRadius: 32, paddingHorizontal: 10, paddingVertical: 8, gap: 6, borderWidth: 1, borderColor: "rgba(255,255,255,0.1)", elevation: 16 },
   reactionBubble:       { width: 42, height: 42, borderRadius: 21, alignItems: "center", justifyContent: "center" },
   reactionBubbleActive: { backgroundColor: "rgba(255,255,255,0.15)" },
   reactionEmoji:        { fontSize: 26 },
 
-  // Capa 2 lock overlay
+  // Capa 2 lock
   lockCard:    { backgroundColor: "#1a1a2e", borderRadius: 20, padding: 28, alignItems: "center", width: "80%", borderWidth: 1, borderColor: "rgba(127,119,221,0.3)" },
   lockIcon:    { fontSize: 48, marginBottom: 12 },
   lockTitle:   { fontSize: 17, fontWeight: "700", color: "#F5F0EB", marginBottom: 4 },
@@ -2054,7 +1692,6 @@ const s = StyleSheet.create({
 
   // Explorar
   searchBar:     { backgroundColor: "#1A1A1A", borderRadius: 14, padding: 12, borderWidth: 1, borderColor: "#2A2A2A" },
-  searchInput:   { backgroundColor: "#1A1A1A", borderRadius: 14, borderWidth: 1, borderColor: "#2A2A2A", color: "#F5F0EB", padding: 12 },
   searchText:    { color: "#666", fontSize: 14 },
   sectionTitle:  { fontSize: 13, color: "#888", fontWeight: "700", letterSpacing: 1, textTransform: "uppercase", paddingHorizontal: 16, marginBottom: 12, marginTop: 4 },
   exploreGrid:   { flexDirection: "row", flexWrap: "wrap", paddingHorizontal: 12, gap: 10 },
@@ -2063,9 +1700,7 @@ const s = StyleSheet.create({
   exploreName:   { fontSize: 13, fontWeight: "600", color: "#F5F0EB" },
   exploreSubs:   { fontSize: 11, color: "#888", marginTop: 2 },
   followBtn:     { margin: 10, backgroundColor: "#E8185A", borderRadius: 10, padding: 8, alignItems: "center" },
-  followBtnActive: { backgroundColor: "#2A2A2A", borderWidth: 1, borderColor: "#555" },
   followBtnText: { color: "white", fontSize: 12, fontWeight: "700" },
-  followBtnTextActive: { color: "#F5F0EB" },
 
   // Perfil
   profileHero:          { height: 120, backgroundColor: "#2a0a1e" },
@@ -2084,6 +1719,34 @@ const s = StyleSheet.create({
   stat:                 { alignItems: "center" },
   statNum:              { fontSize: 18, fontWeight: "700", color: "#F5F0EB" },
   statLabel:            { fontSize: 11, color: "#888", marginTop: 2 },
+  reviewSummary:        { marginTop: 18, backgroundColor: "rgba(127,119,221,0.08)", borderWidth: 1, borderColor: "rgba(127,119,221,0.2)", borderRadius: 14, padding: 14 },
+  reviewSummaryTitle:   { fontSize: 13, fontWeight: "700", color: "#D5CCFF", marginBottom: 10 },
+  reviewSummaryGrid:    { flexDirection: "row", justifyContent: "space-between", gap: 10 },
+  reviewSummaryPill:     { flex: 1, backgroundColor: "rgba(255,255,255,0.04)", borderRadius: 12, paddingVertical: 12, paddingHorizontal: 10, alignItems: "center" },
+  reviewSummaryPillPending: { backgroundColor: "rgba(232,24,90,0.12)" },
+  reviewSummaryNum:     { fontSize: 20, fontWeight: "700", color: "#F5F0EB" },
+  reviewSummaryLabel:   { fontSize: 11, color: "#AAA", marginTop: 2 },
+  reviewSummaryNote:     { marginTop: 10, fontSize: 12, color: "#C9B7FF", lineHeight: 18 },
+  creatorPostsPanel:    { marginTop: 18, backgroundColor: "rgba(255,255,255,0.02)", borderWidth: 1, borderColor: "#2A2A2A", borderRadius: 14, padding: 12 },
+  creatorPostsTitle:    { fontSize: 13, fontWeight: "700", color: "#F5F0EB", marginBottom: 10 },
+  reviewFilterRow:       { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 10 },
+  reviewFilterChip:      { backgroundColor: "rgba(255,255,255,0.03)", borderWidth: 1, borderColor: "#2A2A2A", borderRadius: 999, paddingHorizontal: 10, paddingVertical: 6 },
+  reviewFilterChipActive:{ backgroundColor: "rgba(127,119,221,0.18)", borderColor: "rgba(127,119,221,0.5)" },
+  reviewFilterText:      { color: "#AAA", fontSize: 10, fontWeight: "700" },
+  reviewFilterTextActive:{ color: "#F5F0EB" },
+  creatorPostRow:       { flexDirection: "row", alignItems: "center", backgroundColor: "rgba(255,255,255,0.02)", borderRadius: 10, padding: 10, marginBottom: 8 },
+  creatorPostCaption:   { color: "#F5F0EB", fontSize: 12, marginBottom: 4 },
+  creatorPostMeta:      { color: "#888", fontSize: 11 },
+  creatorActionGroup:   { marginLeft: 10, gap: 6 },
+  creatorActionApprove: { backgroundColor: "rgba(127,119,221,0.2)", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 6 },
+  creatorActionReject:  { backgroundColor: "rgba(232,24,90,0.18)", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 6 },
+  creatorActionText:    { color: "#F5F0EB", fontSize: 10, fontWeight: "700" },
+  creatorPostStatus:    { marginLeft: 10, paddingHorizontal: 8, paddingVertical: 6, borderRadius: 999 },
+  creatorPostStatusPublished: { backgroundColor: "rgba(127,119,221,0.15)" },
+  creatorPostStatusPending: { backgroundColor: "rgba(232,24,90,0.18)" },
+  creatorPostStatusRejected: { backgroundColor: "rgba(255,153,0,0.18)" },
+  creatorPostStatusText: { color: "#F5F0EB", fontSize: 10, fontWeight: "700" },
+  creatorEmptyText:      { color: "#888", fontSize: 12, marginBottom: 8 },
   profileActions:       { marginTop: 16 },
   capa2Banner:          { marginTop: 14, backgroundColor: "rgba(127,119,221,0.08)", borderWidth: 1, borderColor: "rgba(127,119,221,0.3)", borderRadius: 12, padding: 14, flexDirection: "row", alignItems: "center" },
   capa2BannerTitle:     { fontSize: 14, fontWeight: "700", color: "#7F77DD", marginBottom: 4 },
@@ -2095,62 +1758,6 @@ const s = StyleSheet.create({
   profileLinkText:      { color: "#F06090", fontSize: 13 },
   profileLinkEmpty:     { marginTop: 12, borderWidth: 1, borderColor: "#2A2A2A", borderRadius: 12, padding: 12, alignItems: "center" },
   profileLinkEmptyText: { color: "#555", fontSize: 13 },
-  walletCard:           { marginTop: 12, backgroundColor: "rgba(245,167,35,0.08)", borderWidth: 1, borderColor: "rgba(245,167,35,0.2)", borderRadius: 12, padding: 12, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  walletLabel:          { color: "#F5A623", fontSize: 12, fontWeight: "700" },
-  walletValue:          { color: "#F5F0EB", fontSize: 14, fontWeight: "700" },
-  profileEmpty:         { color: "#666", fontSize: 13, marginTop: 8 },
-  commentSheet:         { position: "absolute", left: 12, right: 12, bottom: 70, backgroundColor: "#0D0D0D", borderRadius: 20, padding: 16, borderWidth: 1, borderColor: "#2A2A2A", maxHeight: 360, zIndex: 10 },
-  commentSheetHeader:   { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 },
-  commentSheetTitle:    { color: "#F5F0EB", fontSize: 15, fontWeight: "700" },
-  commentSheetClose:    { color: "#888", fontSize: 13 },
-  commentItem:          { backgroundColor: "#141414", borderRadius: 14, padding: 12, marginBottom: 10 },
-  commentAuthor:        { color: "#E8185A", fontSize: 12, fontWeight: "700", marginBottom: 4 },
-  commentText:          { color: "#F5F0EB", fontSize: 13, lineHeight: 18 },
-  commentEmpty:         { color: "#777", fontSize: 13, textAlign: "center", marginVertical: 16 },
-  commentInputRow:      { flexDirection: "row", alignItems: "center", gap: 10, marginTop: 8 },
-  commentInput:         { flex: 1, backgroundColor: "#1A1A1A", borderWidth: 1, borderColor: "#2A2A2A", borderRadius: 14, padding: 12, color: "#F5F0EB", fontSize: 14 },
-  commentSendBtn:       { backgroundColor: "#E8185A", borderRadius: 14, paddingVertical: 12, paddingHorizontal: 16 },
-  commentSendText:      { color: "#fff", fontSize: 13, fontWeight: "700" },
-  profileTabs:          { flexDirection: "row", gap: 12, marginTop: 16 },
-  profileTab:           { flex: 1, borderWidth: 1, borderColor: "#2A2A2A", borderRadius: 16, paddingVertical: 10, alignItems: "center" },
-  profileTabActive:     { borderColor: "#E8185A", backgroundColor: "rgba(232,24,90,0.08)" },
-  profileTabText:       { color: "#888", fontSize: 13, fontWeight: "700" },
-  profileTabTextActive: { color: "#E8185A" },
-  profileGrid:          { flexDirection: "row", flexWrap: "wrap", gap: 10, marginTop: 10 },
-  profileGridItem:      { width: "31%", marginBottom: 10 },
-  profileGridImage:     { width: "100%", aspectRatio: 1, borderRadius: 14, backgroundColor: "#111" },
-  profileGridCaption:   { fontSize: 11, color: "#888", marginTop: 6 },
-  profileGridPlaceholder:{ width: "100%", aspectRatio: 1, borderRadius: 14, backgroundColor: "#111", alignItems: "center", justifyContent: "center" },
-  postDetailOverlay:    { position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.72)", justifyContent: "center", padding: 16, zIndex: 50 },
-  postDetailCard:       { backgroundColor: "#0D0D0D", borderRadius: 22, overflow: "hidden", maxHeight: "90%", borderWidth: 1, borderColor: "#2A2A2A" },
-  postDetailScroll:     { padding: 18 },
-  postDetailHeader:     { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 14 },
-  postDetailTitle:      { fontSize: 18, fontWeight: "700", color: "#F5F0EB" },
-  postDetailCloseText:  { color: "#E8185A", fontWeight: "700" },
-  postDetailMedia:      { width: "100%", height: 220, borderRadius: 18, marginBottom: 14, backgroundColor: "#111" },
-  postDetailMediaPlaceholder: { width: "100%", height: 220, borderRadius: 18, marginBottom: 14, backgroundColor: "#111", alignItems: "center", justifyContent: "center" },
-  postDetailMediaEmoji: { fontSize: 48 },
-  postDetailCaption:    { color: "#EDEDED", fontSize: 14, lineHeight: 20, marginBottom: 14 },
-  postDetailMeta:       { flexDirection: "row", flexWrap: "wrap", gap: 10, marginBottom: 14 },
-  postDetailMetaText:   { color: "#999", fontSize: 12 },
-  postDetailActions:    { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  postDetailActionBtn:  { backgroundColor: "#1A1A1A", borderRadius: 14, paddingVertical: 12, paddingHorizontal: 14, minWidth: "48%" },
-  postDetailActionText: { color: "#F5F0EB", textAlign: "center", fontWeight: "700", fontSize: 13 },
-
-  // Acceso premium
-  premiumOverlay: { position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.74)", justifyContent: "center", padding: 20, zIndex: 30 },
-  premiumCard: { backgroundColor: "#141414", borderRadius: 20, padding: 20, borderWidth: 1, borderColor: "#2A2A2A" },
-  premiumTitle: { color: "#F5F0EB", fontSize: 20, fontWeight: "700", marginBottom: 4 },
-  premiumSubtitle: { color: "#E8185A", fontSize: 14, fontWeight: "600", marginBottom: 8 },
-  premiumText: { color: "#B7B7B7", fontSize: 13, lineHeight: 19, marginBottom: 14 },
-  planList: { gap: 10, marginBottom: 14 },
-  planOption: { backgroundColor: "#1A1A1A", borderRadius: 14, padding: 12, borderWidth: 1, borderColor: "#2A2A2A" },
-  planLabel: { color: "#F5F0EB", fontSize: 14, fontWeight: "700" },
-  planDesc: { color: "#888", fontSize: 12, marginTop: 2 },
-  premiumPrimaryBtn: { backgroundColor: "#E8185A", borderRadius: 14, paddingVertical: 12, alignItems: "center", marginBottom: 10 },
-  premiumPrimaryText: { color: "#fff", fontSize: 14, fontWeight: "700" },
-  premiumSecondaryBtn: { borderWidth: 1, borderColor: "#2A2A2A", borderRadius: 14, paddingVertical: 12, alignItems: "center" },
-  premiumSecondaryText: { color: "#F5F0EB", fontSize: 13 },
 
   // Nav inferior
   bottomNav:   { flexDirection: "row", alignItems: "center", justifyContent: "space-around", paddingVertical: 10, paddingBottom: 16, borderTopWidth: 1, borderTopColor: "#2A2A2A", backgroundColor: "#0D0D0D" },
