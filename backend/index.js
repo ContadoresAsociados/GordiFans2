@@ -54,6 +54,10 @@ const { validateUserPayload, validateAuthRegisterPayload, validatePostPayload, v
 const { buildEntitlementKeys, normalizePlanTier } = require('../utils/customerIdentity');
 const stripe = process.env.STRIPE_SECRET_KEY ? new Stripe(process.env.STRIPE_SECRET_KEY) : null;
 
+// Pagos simulados: solo en desarrollo local. En producción (NODE_ENV=production)
+// nunca se aceptan webhooks sin firma ni se otorgan accesos por /simulate-checkout.
+const devPaymentsEnabled = process.env.NODE_ENV !== 'production' && process.env.SIMULATE_CHECKOUT !== 'false';
+
 // ── Helper: guardar entitlement cuando se completa un pago ──
 async function handleCompletedSession(postId, customerId, sessionId, plan = 'premium') {
   fastify.log.info({ postId, customerId, sessionId, plan }, 'handleCompletedSession');
@@ -399,6 +403,10 @@ fastify.post('/create-checkout-session', async (request, reply) => {
       }
     }
 
+    if (!devPaymentsEnabled) {
+      return reply.code(503).send({ error: 'payments not configured' });
+    }
+
     const sessionId = `mock_${Date.now()}`;
     const base = `http://localhost:${process.env.PORT || 4000}`;
     const frontendBase = process.env.FRONTEND_URL || `http://localhost:${process.env.FRONTEND_PORT || 3000}`;
@@ -413,7 +421,8 @@ fastify.post('/create-checkout-session', async (request, reply) => {
 fastify.post('/webhook', async (request, reply) => {
   let event;
   try {
-    if (process.env.STRIPE_WEBHOOK_SECRET && stripe && process.env.STRIPE_WEBHOOK_SECRET !== 'whsec_test_temporal') {
+    const hasRealSecret = process.env.STRIPE_WEBHOOK_SECRET && process.env.STRIPE_WEBHOOK_SECRET !== 'whsec_test_temporal';
+    if (stripe && hasRealSecret) {
       const sig = request.headers['stripe-signature'];
       try {
         event = stripe.webhooks.constructEvent(request.rawBody, sig, process.env.STRIPE_WEBHOOK_SECRET);
@@ -421,8 +430,11 @@ fastify.post('/webhook', async (request, reply) => {
         request.log.error({ err }, 'Webhook signature verification failed');
         return reply.code(400).send({ error: 'invalid signature' });
       }
-    } else {
+    } else if (devPaymentsEnabled) {
       event = request.body || {};
+    } else {
+      request.log.error('Webhook rejected: no signing secret configured in production');
+      return reply.code(400).send({ error: 'webhook signing not configured' });
     }
     if (event.type === 'checkout.session.completed' && event.data?.object) {
       const session  = event.data.object;
@@ -439,6 +451,7 @@ fastify.post('/webhook', async (request, reply) => {
 });
 
 fastify.get('/simulate-checkout', async (request, reply) => {
+  if (!devPaymentsEnabled) return reply.code(404).send({ error: 'not found' });
   const { session_id: sessionId, postId, customer, plan } = request.query || {};
   if (!sessionId || !postId) return reply.code(400).send('missing session or postId');
   await handleCompletedSession(postId, customer || 'dev-user', sessionId, plan || 'premium');
