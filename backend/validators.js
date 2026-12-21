@@ -1,6 +1,6 @@
 const { DEFAULT_GUEST_CUSTOMER_EMAIL } = require('../utils/customerIdentity');
 
-const allowedUserTypes = new Set(['fan', 'creador', 'marca', 'admin']);
+const allowedUserTypes = new Set(['fan', 'creador', 'marca']);
 const allowedVisibility = new Set(['public', 'premium', 'brand']);
 const allowedMediaTypes = new Set(['image', 'video']);
 
@@ -169,33 +169,18 @@ function validateModerationDecisionPayload(payload = {}) {
 }
 
 function isAdminForModeration(profile = {}) {
-  const email = sanitizeText(profile.email || '', '').toLowerCase();
-  const role = sanitizeText(profile.role || profile.tipoUsuario || profile.userType || '', '').toLowerCase();
-  const roles = Array.isArray(profile.roles) ? profile.roles.map((value) => sanitizeText(value, '').toLowerCase()) : [];
+  // Solo los custom claims de Firebase Auth cuentan: los usuarios pueden editar su
+  // propio documento en Firestore y registrarse con cualquier correo sin verificarlo,
+  // así que ni el perfil ni el email sirven para dar permisos de administrador.
+  // Para dar acceso: node backend/scripts/set-admin.js correo@dominio
   const claims = profile.claims || {};
-  const claimRole = String(claims.role || '').toLowerCase();
-  const adminFlags = [
-    claims.admin,
-    claims.isAdmin,
-    claims.superadmin,
-    claims.moderator,
-    claims.role,
-    profile.isAdmin,
-    profile.esAdmin,
-    profile.admin,
-    profile.superadmin,
-    profile.moderator,
-  ];
-
+  const claimRole = String(claims.role || '').trim().toLowerCase();
   const allowedRoles = new Set(['admin', 'moderador', 'moderator', 'superadmin']);
-  const allowedEmails = new Set(['admin@gordifans.com', 'gordifans.admin@gmail.com']);
-
   return Boolean(
-    adminFlags.some(Boolean) ||
-    allowedRoles.has(role) ||
-    roles.some((value) => allowedRoles.has(value)) ||
-    allowedRoles.has(claimRole) ||
-    allowedEmails.has(email)
+    claims.admin === true ||
+    claims.moderator === true ||
+    claims.superadmin === true ||
+    allowedRoles.has(claimRole)
   );
 }
 

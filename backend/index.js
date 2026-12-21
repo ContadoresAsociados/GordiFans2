@@ -89,6 +89,37 @@ async function handleCompletedSession(postId, customerId, sessionId, plan = 'pre
   }
 }
 
+// Devuelve el usuario de Firebase del header Authorization, o null.
+async function getAuthUser(request) {
+  const authHeader = request.headers && (request.headers.authorization || request.headers.Authorization);
+  if (!adminInitialized || !authHeader || typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    return null;
+  }
+  try {
+    const { getAuth } = require('firebase-admin/auth');
+    return await getAuth().verifyIdToken(authHeader.split(' ')[1]);
+  } catch (err) {
+    fastify.log.warn('Invalid Firebase ID token');
+    return null;
+  }
+}
+
+// Campos de un perfil que se pueden mostrar en público.
+const PUBLIC_PROFILE_FIELDS = ['nombre', 'nombreMarca', 'userType', 'tipoUsuario', 'bio', 'link', 'ubicacion', 'fotoPerfil', 'emoji', 'seguidores', 'siguiendo', 'posts', 'isCreator', 'creadoEn'];
+function toPublicProfile(id, data = {}) {
+  const out = { id };
+  for (const key of PUBLIC_PROFILE_FIELDS) {
+    if (data[key] !== undefined) out[key] = data[key];
+  }
+  return out;
+}
+
+// Quita la imagen de los posts de pago antes de mandarlos al público.
+function toPublicPost(post) {
+  const premium = post.tipo === 'pagina' || post.isPremium === true || post.visibility === 'premium';
+  return premium ? { ...post, imagen: null, mediaUrl: null, isPremium: true } : post;
+}
+
 // ── Rutas ─────────────────────────────────────────────────
 fastify.get('/health', async () => ({ status: 'ok', firebase: adminInitialized }));
 
@@ -165,7 +196,7 @@ fastify.get('/posts', async (request, reply) => {
     return snap.docs
       .map(d => ({ id: d.id, ...d.data() }))
       .filter(post => post.estado !== 'pendiente_aprobacion')
-      .map(post => post.tipo === 'pagina' ? { ...post, imagen: null } : post);
+      .map(toPublicPost);
   } catch (err) {
     request.log.error(err);
     return reply.code(500).send({ error: 'failed to fetch posts' });
@@ -175,6 +206,9 @@ fastify.get('/posts', async (request, reply) => {
 fastify.get('/posts/pending', async (request, reply) => {
   if (!adminInitialized) {
     return [];
+  }
+  if (!(await getAdminSessionFromRequest(request))) {
+    return reply.code(403).send({ error: 'admin access required' });
   }
 
   try {
@@ -230,15 +264,42 @@ fastify.get('/users/:id', async (request, reply) => {
     const db = getFirestore();
     const snap = await db.collection('usuarios').doc(id).get();
     if (!snap.exists) return reply.code(404).send({ error: 'user not found' });
-    return { id: snap.id, ...snap.data() };
+    return toPublicProfile(snap.id, snap.data());
   } catch (err) {
     request.log.error(err);
     return reply.code(500).send({ error: 'failed to fetch user' });
   }
 });
 
+fastify.get('/users/:id/posts', async (request, reply) => {
+  const { id } = request.params || {};
+  if (!id) return reply.code(400).send({ error: 'user id required' });
+  if (!adminInitialized) return [];
+  try {
+    const db = getFirestore();
+    const snap = await db.collection('posts').where('userId', '==', id).limit(100).get();
+    return snap.docs
+      .map(d => ({ id: d.id, ...d.data() }))
+      .filter(post => post.estado !== 'pendiente_aprobacion')
+      .sort((a, b) => new Date(b.creadoEn || b.createdAt || 0) - new Date(a.creadoEn || a.createdAt || 0))
+      .map(toPublicPost);
+  } catch (err) {
+    request.log.error(err);
+    return reply.code(500).send({ error: 'failed to fetch user posts' });
+  }
+});
+
 fastify.post('/posts', async (request, reply) => {
-  const body = request.body || {};
+  const authUser = await getAuthUser(request);
+  if (adminInitialized && !authUser) {
+    return reply.code(401).send({ error: 'auth required' });
+  }
+  const body = { ...(request.body || {}) };
+  if (authUser) {
+    // El autor siempre es quien manda el token, no lo que diga el cuerpo.
+    body.uid = authUser.uid;
+    body.userId = authUser.uid;
+  }
   try {
     const payload = validatePostPayload(body);
 
@@ -253,6 +314,7 @@ fastify.post('/posts', async (request, reply) => {
     const db = getFirestore();
     const postDoc = {
       ...payload,
+      userId: payload.uid,
       authorName: body.authorName || 'Usuario',
       authorHandle: body.authorHandle || '@usuario',
       authorPhoto: body.authorPhoto || '',
@@ -459,8 +521,8 @@ fastify.get('/simulate-checkout', async (request, reply) => {
 });
 
 fastify.get('/entitlements', async (request, reply) => {
-  const { customer } = request.query || {};
-  if (!customer) return reply.code(400).send({ error: 'customer query required' });
+  const customer = await getCustomerFromRequest(request);
+  if (!customer) return reply.code(401).send({ error: 'auth required' });
   if (!adminInitialized) return [];
   try {
     const db   = getFirestore();
@@ -474,7 +536,9 @@ fastify.get('/entitlements', async (request, reply) => {
 
 fastify.get('/entitlement/check', async (request, reply) => {
   try {
-    const payload = validateEntitlementPayload(request.query || {});
+    const customer = await getCustomerFromRequest(request);
+    if (!customer) return reply.code(401).send({ error: 'auth required' });
+    const payload = validateEntitlementPayload({ ...(request.query || {}), customer });
     const ok = await hasEntitlement(payload.customer, payload.postId);
     return { ok, customer: payload.customer, postId: payload.postId };
   } catch (err) {
@@ -526,8 +590,9 @@ async function getCustomerFromRequest(request) {
       }
     }
   }
-  // fallback to query param
-  return request.query && request.query.customer;
+  // Sin token: solo en desarrollo se acepta ?customer=, porque cualquiera podría
+  // escribir el correo de otra persona y ver su contenido pagado.
+  return devPaymentsEnabled ? (request.query && request.query.customer) : null;
 }
 
 // Serve protected content URL for a post if the customer has entitlement
