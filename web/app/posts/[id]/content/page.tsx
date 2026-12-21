@@ -1,13 +1,12 @@
 "use client";
 
-import { useRouter } from 'next/navigation';
+import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { auth } from '@/lib/firebaseClient';
 import { signInWithPopup, GoogleAuthProvider, onAuthStateChanged } from 'firebase/auth';
 
-type Props = { params: { id: string } };
-
-export default function ProtectedContent({ params }: Props) {
+export default function ProtectedContent() {
+  const params = useParams<{ id: string }>();
   const postId = params.id;
   const [email, setEmail] = useState('');
   const [loading, setLoading] = useState(false);

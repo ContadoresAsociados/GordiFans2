@@ -214,6 +214,11 @@ describe('backend validators', () => {
     })).toBe(false);
   });
 
+  it('ignores profile fields and emails when deciding moderation access', () => {
+    expect(isAdminForModeration({ email: 'admin@gordifans.com', role: 'admin', isAdmin: true, roles: ['admin'] })).toBe(false);
+    expect(isAdminForModeration({ claims: { role: 'fan' } })).toBe(false);
+  });
+
   it('builds entitlement keys for both Stripe customer IDs and email/uid aliases', () => {
     expect(buildEntitlementKeys('cus_123', 'post-1')).toContain('cus_123_post-1');
     expect(buildEntitlementKeys({ email: 'fan@example.com', uid: 'uid-7' }, 'post-1')).toEqual(expect.arrayContaining([

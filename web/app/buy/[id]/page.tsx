@@ -1,12 +1,12 @@
 "use client";
 
+import { useParams } from 'next/navigation';
 import { onAuthStateChanged } from 'firebase/auth';
 import { useEffect, useState } from 'react';
 import { auth } from '@/lib/firebaseClient';
 
-type Props = { params: { id: string } };
-
-export default function BuyPage({ params }: Props) {
+export default function BuyPage() {
+  const params = useParams<{ id: string }>();
   const [loading, setLoading] = useState(false);
   const [customerEmail, setCustomerEmail] = useState('guest@demo.local');
   const postId = params.id;

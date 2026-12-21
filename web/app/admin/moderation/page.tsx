@@ -36,7 +36,6 @@ type StatusFilter = "all" | "pending" | "approved" | "rejected";
 type TypeFilter = "all" | "public" | "brand" | "exclusive";
 
 const baseUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
-const ADMIN_EMAILS = new Set(["admin@gordifans.com", "gordifans.admin@gmail.com"]);
 
 const normalizeReviewStatus = (post: Record<string, any>) => {
   const value = String(post?.status ?? post?.estado ?? "").trim().toLowerCase();
@@ -90,17 +89,9 @@ export default function ModerationPage() {
       try {
         const tokenResult = await currentUser.getIdTokenResult();
         const customClaims = tokenResult.claims || {};
-        const profileRef = doc(db, "usuarios", currentUser.uid);
-        const profileSnap = await getDoc(profileRef);
-        const profile = profileSnap.exists() ? profileSnap.data() : {};
-        const role = String(profile?.tipoUsuario || profile?.userType || profile?.role || "").toLowerCase();
-        const email = (currentUser.email || "").toLowerCase();
-        const roles = Array.isArray(profile?.roles) ? profile.roles : [];
-        const backendRole = roles.map((item: any) => String(item || "").toLowerCase());
-        const superAdminClaim = Boolean(customClaims.admin || customClaims.isAdmin || customClaims.superadmin || customClaims.moderator);
-        const isAdminProfile = [role, ...backendRole].some((value) => ["admin", "moderador", "moderator"].includes(String(value || "")));
-        const isAdminFlag = Boolean(profile?.isAdmin || profile?.esAdmin || profile?.admin);
-        const allowed = superAdminClaim || isAdminProfile || isAdminFlag || role === "admin" || ADMIN_EMAILS.has(email);
+        // Igual que el backend: solo los custom claims dan acceso de moderación.
+        const claimRole = String(customClaims.role || "").toLowerCase();
+        const allowed = customClaims.admin === true || customClaims.moderator === true || customClaims.superadmin === true || ["admin", "moderador", "moderator", "superadmin"].includes(claimRole);
         setUser(currentUser);
         setIsAdmin(allowed);
       } catch (error) {
@@ -172,7 +163,7 @@ export default function ModerationPage() {
 
       const res = await fetch(`${baseUrl}/posts/${encodeURIComponent(id)}/moderation`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user?.getIdToken()}` },
         body: JSON.stringify({ decision, userId: user?.uid || "admin", reason }),
       });
 
@@ -201,7 +192,7 @@ export default function ModerationPage() {
         queue.map(async (id) => {
           const res = await fetch(`${baseUrl}/posts/${encodeURIComponent(id)}/moderation`, {
             method: "PATCH",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user?.getIdToken()}` },
             body: JSON.stringify({ decision, userId: user?.uid || "admin", reason }),
           });
 
